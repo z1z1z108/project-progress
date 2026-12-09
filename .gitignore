@@ -1,0 +1,5 @@
+# 不要上傳到 GitHub：備份檔含真實資料、舊的資料夾副本、開發工具設定
+備份檔/
+Project-Management/
+.claude/
+*.json
