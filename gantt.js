@@ -2,7 +2,7 @@
 // 每個步驟一張卡：上面是名稱與狀態，下面是自動縮放到螢幕寬度的時間條，不用左右捲動；點一下展開詳細或修改
 const PHONE_GANTT_QUERY = window.matchMedia("(max-width: 950px)");   // 含橫放的手機與直放的平板
 function phoneGantt() { return PHONE_GANTT_QUERY.matches; }
-PHONE_GANTT_QUERY.addEventListener("change", () => { if (view.page === "item") render(); });
+PHONE_GANTT_QUERY.addEventListener("change", () => { if (onProjectPage()) render(); });
 
 let ganttRange = "all";       // all：整個時程；near：前 1 週到後 4 週
 const ganttOpen = new Set();  // 展開中的步驟

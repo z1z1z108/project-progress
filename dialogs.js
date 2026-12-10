@@ -22,7 +22,7 @@ function openAppDialog({ message, input, defaultValue = "", okLabel = "確定", 
   let field = null;
   if (input) {
     field = document.createElement("input");
-    field.className = "w-full border rounded-lg px-3 py-2 text-sm mt-3";
+    field.className = "w-full border rounded-lg px-3 py-2 text-base sm:text-sm mt-3";
     field.value = defaultValue;
     field.setAttribute("aria-labelledby", text.id);
     box.appendChild(field);
