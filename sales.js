@@ -381,10 +381,10 @@ function salesGanttRows(p, m, mode) {
       const tag = isEscRow(r) ? "ESC・" : (rows.length > 1 ? "馬達・" : "");
       rowSteps(p, r).filter(s => r.statuses[s.id] !== "不適用").forEach(s => {
         const sc = stepSchedule(r, s.id);
-        out.push({ label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });
+        out.push({ key: `${r.id}|${s.id}`, label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });
         stepSubs(r, s).forEach(sub => {
           const k = subKey(s, sub), ss = stepSchedule(r, k);
-          if (r.statuses[k] !== "不適用") out.push({ label: sub.name, sub: true, start: ss.start, end: ss.end, status: r.statuses[k] || "待處理", owner: effectiveOwner(r, k) });
+          if (r.statuses[k] !== "不適用") out.push({ key: `${r.id}|${k}`, label: sub.name, sub: true, start: ss.start, end: ss.end, status: r.statuses[k] || "待處理", owner: effectiveOwner(r, k) });
         });
       });
     });
@@ -420,7 +420,7 @@ function renderSalesGantt(p, m) {
   const head = `<div class="flex flex-wrap items-center justify-between gap-3 mb-3">
     <h3 class="font-semibold text-slate-800">📅 甘特圖（預計時程）</h3>
     <div class="flex flex-wrap items-center gap-3">
-      <div class="flex gap-3 text-xs text-slate-500">
+      <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
         <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-emerald-500 inline-block"></i>已完成</span>
         <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-blue-500 inline-block"></i>進行中</span>
         <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-slate-400 inline-block"></i>未開始</span>
@@ -430,6 +430,14 @@ function renderSalesGantt(p, m) {
       </div>
     </div></div>`;
   if (!placed.length) return `<div class="bg-white rounded-xl shadow-sm p-5 mb-4">${head}<p class="text-sm text-slate-400 py-6 text-center">工程還沒排定日期，排好後這裡會顯示時程。</p></div>`;
+
+  if (phoneGantt()) {
+    const perfLinks = r => (r.perf || []).map(rec => `<a href="#perf-${rec.id}" class="block rounded-lg px-3 py-2 mt-1 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">📈 ${esc(rec.title)}${perfSummary(rec.rows || []).length ? `：${esc(perfSummary(rec.rows).join("、"))}` : ""}</a>`).join("");
+    return `<div class="bg-white rounded-xl shadow-sm p-3 mb-4">${head}
+      ${renderPhoneGantt(rows.map(r => ({ ...r, name: r.label, extra: perfLinks(r) })), { dueDay, text: { todo: "未開始", late: "落後" } })}
+      <p class="text-xs text-slate-400 mt-1">日期為工程排定的預計時程，實際以工程更新為準。</p>
+    </div>`;
+  }
 
   let min = Math.min(...placed.map(r => isoToDay(r.start))), max = Math.max(...placed.map(r => isoToDay(r.end)));
   if (dueDay !== null) { min = Math.min(min, dueDay); max = Math.max(max, dueDay); }

@@ -333,7 +333,7 @@ function renderLayout() {
         </div>
       </aside>
     </div>
-    <main class="flex-1 min-w-0 p-5 overflow-auto">
+    <main class="flex-1 min-w-0 p-3 sm:p-5 overflow-auto">
       <div class="flex items-center justify-between mb-4 gap-4">
         <button data-action="back" class="border rounded-xl px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 ${navHistory.length ? "" : "invisible"}">← 上一頁</button>
         <h2 class="text-lg font-bold text-slate-800 truncate">${esc(pageTitle())}</h2>
@@ -819,11 +819,27 @@ function renderItemDetail() {
     return `<div class="relative border-b ${r.hasSubs ? "bg-slate-50/60" : ""}" style="height:${GANTT_ROW_H}px">${bar}</div>`;
   }).join("");
 
+  // 手機版：點開步驟後的修改欄位（字級 16px，iPhone 點欄位時才不會自動放大畫面）
+  const phone = phoneGantt();
+  const phoneFields = r => {
+    const inherited = r.sub ? stepOwner(it, r.s.id.split("~")[0]) : "";
+    const field = (label, html, wide) => `<label class="block min-w-0 ${wide ? "col-span-2 sm:col-span-1" : ""}"><span class="text-xs text-slate-500">${label}</span>${html}</label>`;
+    const cls = "block w-full min-w-0 h-11 border rounded-lg px-2 text-base bg-white";
+    return `<div class="grid grid-cols-2 gap-2">
+      ${r.hasSubs ? `<p class="text-xs text-slate-500 col-span-full">狀態與日期由下面的子步驟彙總，請修改子步驟。</p>` : `
+      ${field("開始日期", `<input type="date" data-change="sched" data-step="${r.s.id}" data-field="start" value="${esc(r.start || "")}" class="${cls}">`, true)}
+      ${field("結束日期", `<input type="date" data-change="sched" data-step="${r.s.id}" data-field="end" value="${esc(r.end || "")}" class="${cls}">`, true)}
+      ${field("狀態", `<select data-change="status" data-item="${it.id}" data-step="${r.s.id}" class="${cls}">${STEP_STATUSES.map(o => `<option ${o === r.status ? "selected" : ""}>${o}</option>`).join("")}</select>`)}`}
+      ${field("負責人", `<input type="text" list="owner-list" data-change="owner" data-step="${r.s.id}" value="${esc(stepOwner(it, r.s.id))}" placeholder="${esc(inherited || "負責人")}" class="${cls}">`)}
+    </div>`;
+  };
+  const phoneRows = () => rows.map(r => ({ key: `${it.id}|${r.s.id}`, name: r.s.name, sub: r.sub, parallel: r.parallel, group: r.hasSubs, status: r.status, start: r.start, end: r.end, owner: effectiveOwner(it, r.s.id), extra: phoneFields(r) }));
+
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 mb-4">
     <div class="flex flex-wrap items-start justify-between gap-4">
       <div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <span class="text-2xl font-bold text-slate-800">${esc(it.model)}</span>
           <span class="px-2 py-0.5 rounded-full text-xs ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${escRow ? "ESC" : "馬達"}</span>
           <span class="px-2 py-0.5 rounded-full text-xs bg-slate-50 text-slate-500 border">${esc(info.config)}</span>
@@ -867,7 +883,7 @@ function renderItemDetail() {
   </div>
   ${escRow ? "" : renderParamsCard(it)}
 
-  <div class="bg-white rounded-xl shadow-sm p-5">
+  <div class="bg-white rounded-xl shadow-sm ${phone ? "p-3" : "p-5"}">
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <div>
         <h3 class="font-semibold text-slate-800">甘特圖</h3>
@@ -877,8 +893,8 @@ function renderItemDetail() {
           ${hidden ? `<span class="text-slate-400 ml-2">（已隱藏 ${hidden} 個不適用步驟）</span>` : ""}
         </p>
       </div>
-      <div class="flex items-center gap-3">
-        <div class="flex gap-3 text-xs text-slate-500">
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-500">
           <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-emerald-500 inline-block"></i>已完成</span>
           <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-blue-500 inline-block"></i>進行中</span>
           <span class="flex items-center gap-1"><i class="w-3 h-3 rounded bg-slate-400 inline-block"></i>待處理</span>
@@ -890,7 +906,7 @@ function renderItemDetail() {
       </div>
     </div>
     <datalist id="owner-list">${projectOwners(p).map(n => `<option value="${esc(n)}"></option>`).join("")}</datalist>
-    ${steps.length ? `
+    ${steps.length && phone ? renderPhoneGantt(phoneRows(), { dueDay, text: { todo: "待處理", late: "逾期" } }) : steps.length ? `
     <div class="flex border rounded-lg overflow-hidden">
       <div class="shrink-0 border-r bg-white">
         <div class="flex items-end px-3 pb-1 text-xs text-slate-500 border-b bg-slate-50" style="height:48px">
@@ -1298,7 +1314,7 @@ function renderHelp() {
     <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${cloudMode() ? `${li("用 Google 帳號登入。專案負責人可以修改自己負責的專案，其他專案只能查看。")}${li("修改會自動存到 Google Drive，上方會顯示「已儲存」；網頁開著時每 30 秒檢查一次別人的更新。")}${li("Google 登入 1 小時後會過期，上方出現提示時按「重新登入」就會繼續存檔，沒存到的修改不會消失。")}${li("系統管理員（雲端檔案的擁有者）在左側「👥 專案負責人」指定負責人，也只有管理員能新增和刪除專案。")}` : `${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}`}</ul></section>
     <section><h3 class="font-semibold mb-1">1. 建立專案</h3><ul>${li("左側或總覽頁按「新增專案」，輸入名稱並選擇步驟範本（無刷馬達 13 步驟、一般專案或空白）。")}${li("之後可在專案頁「⚙ 步驟設定」新增、改名、刪除、調整順序。")}</ul></section>
     <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置選「馬達 + ESC」時，表格會多一列 ESC：馬達列追蹤馬達步驟，ESC 列追蹤 ESC 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。")}${li("ESC 列的規格、數量、交期跟著馬達列；改回「僅馬達」會移除 ESC 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("每個步驟和子步驟都可以填「負責人」，填過的名字下次會出現在建議名單；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("用手機看時，甘特圖會縮放到螢幕寬度，不用左右捲動；點步驟可以展開修改日期、狀態和負責人，按「近期 5 週」只看前 1 週到後 4 週和逾期的步驟。")}${li("每個步驟和子步驟都可以填「負責人」，填過的名字下次會出現在建議名單；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 ESC 的測試次數分開計算。")}${li("在進度主表點型號（或 ESC 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「二次・設計變更」「二次・樣品測試」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 ESC 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 送樣測試記錄」按「新增測試記錄」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
@@ -1723,10 +1739,10 @@ document.addEventListener("change", e => {
   const el = e.target.closest("[data-change]");
   if (!el || !(cloudMode() ? cloudActionAllowed(el.dataset.change) : canEdit())) return;
   const fn = CHANGES[el.dataset.change];
-  if (fn) fn(el);
+  if (fn && !waitForDatePick(el, fn)) fn(el);
 });
 
-Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS);
+Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS, GANTT_ACTIONS);
 render();
 // 滑鼠滾輪停在已選取的數字欄位上會偷偷改數字（例如輪數 1 變 10）→ 先取消選取
 document.addEventListener("wheel", e => { const el = document.activeElement; if (el && el.type === "number" && e.target === el) el.blur(); }, { passive: true });
