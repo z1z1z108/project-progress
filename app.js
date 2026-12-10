@@ -15,7 +15,8 @@ function goBack() {
   render();
 }
 // 只有管理者能存檔；業務帳號就算觸發了修改也不會寫入
-function commit() { if (!canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
+// 網頁版的權限由 cloud.js 逐一專案檢查，沒有權限的修改不會存到雲端
+function commit() { if (!cloud && !canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
 
 // 使用者輸入的文字一律跳脫，避免被當成 HTML
 function esc(s) {
@@ -267,6 +268,7 @@ function progressBar(ratio, height = "h-2") {
 function render() {
   autoStartSteps();
   if (!currentUser()) { document.getElementById("app").innerHTML = renderLogin(); return; }
+  if (cloud && view.page === "accounts" && !cloud.owner) view = { page: "home", projectId: null, tab: "items" };
   if (isSales() && !["home", "project", "item", "help"].includes(view.page)) view = { page: "home", projectId: null, tab: "items" };
   const main = document.querySelector("main");
   const mainTop = main ? main.scrollTop : 0;
@@ -315,10 +317,10 @@ function renderLayout() {
           ${db.projects.map(p => navItem("📁", `<div class="truncate">${esc(p.name)}</div><div class="text-xs text-slate-400">${pct(projectProgress(p))}</div>`,
             `data-action="open-project" data-id="${p.id}" title="${esc(p.name)}（${pct(projectProgress(p))}）"`, (view.page === "project" || view.page === "item") && view.projectId === p.id)).join("")
             || `<p class="${NAV_LABEL} pl-4 text-xs text-slate-500">尚無專案</p>`}
-          ${canEdit() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
+          ${canAddProject() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
           <div class="border-t border-slate-700 my-2 mx-2"></div>
-          ${canEdit() ? navItem("💾", "資料備份", `data-action="nav" data-page="backup" title="資料備份"`, view.page === "backup") : ""}
-          ${canEdit() ? navItem("🔐", "登入設定", `data-action="nav" data-page="accounts" title="登入設定"`, view.page === "accounts") : ""}
+          ${(cloud ? cloud.owner || managesAny() : canEdit()) ? navItem("💾", "資料備份", `data-action="nav" data-page="backup" title="資料備份"`, view.page === "backup") : ""}
+          ${canAddProject() ? navItem(cloud ? "👥" : "🔐", cloud ? "專案負責人" : "登入設定", `data-action="nav" data-page="accounts" title="${cloud ? "專案負責人" : "登入設定"}"`, view.page === "accounts") : ""}
           ${navItem("📖", "操作說明", `data-action="nav" data-page="help" title="操作說明"`, view.page === "help")}
         </nav>
         <div class="border-t border-slate-700 py-2 shrink-0 text-sm">
@@ -336,7 +338,7 @@ function renderLayout() {
         <button data-action="back" class="border rounded-xl px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 ${navHistory.length ? "" : "invisible"}">← 上一頁</button>
         <h2 class="text-lg font-bold text-slate-800 truncate">${esc(pageTitle())}</h2>
       </div>
-      ${isSales() ? `<div class="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded-lg px-3 py-1.5 mb-4 inline-block">💼 業務檢視（唯讀）：資料由工程更新，這裡只能查看。</div>` : ""}
+      ${cloud ? `<div class="flex flex-wrap items-center gap-2 mb-4"><div id="cloud-status">${cloudStatusHTML()}</div>${isSales() ? cloudReadonlyNote() : ""}</div>` : isSales() ? `<div class="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded-lg px-3 py-1.5 mb-4 inline-block">💼 業務檢視（唯讀）：資料由工程更新，這裡只能查看。</div>` : ""}
       ${renderPage()}
     </main>
   </div>`;
@@ -345,7 +347,7 @@ function renderLayout() {
 function pageTitle() {
   if (view.page === "project") return currentProject()?.name || "";
   if (view.page === "item") return `${currentProject()?.name || ""}　›　型號 ${currentItem() ? itemName(currentItem()) : ""}`;
-  return { home: isSales() ? "樣品進度總覽" : "專案總覽", backup: "資料備份與還原", help: "操作說明", accounts: "登入設定" }[view.page] || "";
+  return { home: isSales() ? "樣品進度總覽" : "專案總覽", backup: "資料備份與還原", help: "操作說明", accounts: cloud ? "專案負責人" : "登入設定" }[view.page] || "";
 }
 function renderPage() {
   if (isSales()) {
@@ -377,7 +379,7 @@ function renderHome() {
     ${statCard("需求總量", `${all.reduce((s, p) => s + projectQty(p), 0)} pcs`)}
     ${statCard("平均完成度", pct(avg))}
   </div>
-  <div class="flex justify-end mb-4">
+  <div class="flex justify-end mb-4 ${canAddProject() ? "" : "hidden"}">
     <button data-action="new-project" class="bg-slate-800 text-white rounded-xl px-4 py-2 text-sm font-medium hover:bg-slate-700">➕ 新增專案</button>
   </div>
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -389,6 +391,7 @@ function renderHome() {
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
             <h3 class="font-semibold text-slate-800 truncate">${esc(p.name)}</h3>
+            ${cloud ? `<span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] ${managesProject(p) ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}">${managesProject(p) ? "✏ 你負責" : "👀 只能查看"}</span>` : ""}
             <p class="text-xs text-slate-500 mt-1 line-clamp-2">${esc(p.description) || "（無說明）"}</p>
           </div>
           <span class="text-2xl font-bold text-slate-700 shrink-0">${pct(ratio)}</span>
@@ -426,7 +429,7 @@ function renderProject() {
     <div class="flex gap-2">
       <button data-action="edit-project" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">✏ 編輯專案</button>
       <button data-action="export-csv" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⬇ 匯出 CSV</button>
-      <button data-action="delete-project" class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除專案</button>
+      <button data-action="delete-project" ${canAddProject() ? "" : "hidden"} class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除專案</button>
     </div>
   </div>
   <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-4">
@@ -1272,6 +1275,7 @@ function autoScheduleForm(p, it) {
 
 // ---- 資料備份 ----
 function renderBackup() {
+  if (cloud) return renderCloudBackup();
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 max-w-2xl space-y-4">
     <p class="text-sm text-slate-600">資料存在這台電腦的瀏覽器裡，換電腦不會自動同步。先「匯出備份」存成 JSON 檔（Chrome / Edge 會讓你選擇儲存位置與檔名），帶到另一台電腦後用「匯入還原」讀取即可。</p>
@@ -1284,7 +1288,6 @@ function renderBackup() {
       <h3 class="font-semibold text-slate-800 text-sm">📤 分享進度給同事</h3>
       <p class="text-sm text-slate-600 mt-1">按「匯出備份」存成 JSON 檔，用 Email / LINE 傳給同事。同事打開網頁版、按「一般登入」，再按「📂 載入進度檔」選這個檔案，就會看到和你一樣的進度（同事只能查看）。進度更新後重新匯出、再傳一次即可。</p>
     </div>
-    ${renderDriveAdmin()}
   </div>`;
 }
 
@@ -1292,7 +1295,7 @@ function renderHelp() {
   const li = (t) => `<li class="ml-5 list-disc">${t}</li>`;
   return `
   <div class="bg-white rounded-xl shadow-sm p-6 max-w-3xl text-sm text-slate-700 space-y-4">
-    <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${cloudMode() ? `${li("用 Google 帳號登入。專案負責人可以修改自己負責的專案，其他專案只能查看。")}${li("修改會自動存到 Google Drive，上方會顯示「已儲存」；網頁開著時每 30 秒檢查一次別人的更新。")}${li("Google 登入 1 小時後會過期，上方出現提示時按「重新登入」就會繼續存檔，沒存到的修改不會消失。")}${li("系統管理員（雲端檔案的擁有者）在左側「👥 專案負責人」指定負責人，也只有管理員能新增和刪除專案。")}` : `${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}`}</ul></section>
     <section><h3 class="font-semibold mb-1">1. 建立專案</h3><ul>${li("左側或總覽頁按「新增專案」，輸入名稱並選擇步驟範本（無刷馬達 13 步驟、一般專案或空白）。")}${li("之後可在專案頁「⚙ 步驟設定」新增、改名、刪除、調整順序。")}</ul></section>
     <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置選「馬達 + ESC」時，表格會多一列 ESC：馬達列追蹤馬達步驟，ESC 列追蹤 ESC 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。")}${li("ESC 列的規格、數量、交期跟著馬達列；改回「僅馬達」會移除 ESC 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
     <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("每個步驟和子步驟都可以填「負責人」，填過的名字下次會出現在建議名單；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
@@ -1374,6 +1377,7 @@ function projectForm(p) {
         const np = { id: uid("p"), name: v.name, description: v.description, baseDate: v.baseDate, createdAt: todayISO(), steps: stepsFromTemplate(v.template), items: [] };
         np.repeatSteps = defaultRepeatSteps();
         db.projects.push(np);
+        if (cloud) cloud.accessDraft[np.id] = [cloud.email];   // 先由建立的人負責，之後可以改
         saveDB(db);
         navigateTo({ page: "project", projectId: np.id, tab: "items" });
       } else {
@@ -1688,6 +1692,7 @@ const CHANGES = {
       let data;
       try { data = JSON.parse(reader.result); } catch (e) { alert("檔案不是有效的 JSON 備份"); return; }
       if (!data || !Array.isArray(data.projects)) { alert("這不是專案管理系統的備份檔"); return; }
+      if (cloud) { cloudImport(data); return; }
       appConfirm(`備份內有 ${data.projects.length} 個專案。\n匯入後會取代目前所有資料，確定要匯入？`, () => {
         data.projects.forEach(normalizeProject);
         // 舊備份沒有帳號：沿用目前的帳號，避免匯入後無法登入
@@ -1710,18 +1715,18 @@ const CHANGES = {
 document.addEventListener("click", e => {
   const el = e.target.closest("[data-action]");
   if (!el || !document.getElementById("app").contains(el)) return;
-  if (!canEdit() && !SALES_ALLOWED.has(el.dataset.action)) return;   // 業務 / 未登入：只能瀏覽
+  if (cloudMode() ? !cloudActionAllowed(el.dataset.action) : !canEdit() && !SALES_ALLOWED.has(el.dataset.action)) return;   // 業務 / 未登入：只能瀏覽
   const fn = ACTIONS[el.dataset.action];
   if (fn) { e.stopPropagation(); fn(el); }
 });
 document.addEventListener("change", e => {
   const el = e.target.closest("[data-change]");
-  if (!el || !canEdit()) return;
+  if (!el || !(cloudMode() ? cloudActionAllowed(el.dataset.change) : canEdit())) return;
   const fn = CHANGES[el.dataset.change];
   if (fn) fn(el);
 });
 
-Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS);
+Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS);
 render();
 // 滑鼠滾輪停在已選取的數字欄位上會偷偷改數字（例如輪數 1 變 10）→ 先取消選取
 document.addEventListener("wheel", e => { const el = document.activeElement; if (el && el.type === "number" && e.target === el) el.blur(); }, { passive: true });

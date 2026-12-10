@@ -359,6 +359,7 @@ function loadDB() {
 }
 
 function saveDB(d) {
+  if (cloud) { cloudChanged(); return; }   // 網頁版登入後：存到 Google Drive，不動這台電腦原有的資料
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); }
   catch (e) { alert("無法儲存資料到瀏覽器：" + e.message); }
 }
@@ -367,8 +368,9 @@ function saveDB(d) {
 <script>/* auth.js */
 // ---- 登入與權限 ----
 // 一般登入：不用密碼，只能查看（業務版畫面）；管理員登入：要密碼，可以修改所有資料
+// 以上是單一檔案版的登入方式；網頁版改用 Google 登入與專案負責人（cloud.js）
 // 注意：密碼存在這台電腦的瀏覽器裡，用來區分誰能修改，不是嚴格的資安保護。
-const ROLE_LABEL = { admin: "管理員", sales: "一般使用者（唯讀）" };
+const ROLE_LABEL = { admin: "管理員", sales: "一般使用者（唯讀）", owner: "系統管理員", manager: "專案負責人", reader: "只能查看" };
 const SESSION_KEY = "project_mgmt_session";
 const DEFAULT_ADMIN_PASSWORD = "123456";
 const DEFAULT_USERS = [
@@ -391,9 +393,18 @@ function viewerUser() { return db.users.find(u => u.role === "sales"); }
 // 登入狀態存在 sessionStorage：關掉瀏覽器就登出，適合多人共用同一台電腦
 let sessionUserId = null;
 try { sessionUserId = sessionStorage.getItem(SESSION_KEY); } catch (e) { /* 無法讀取就視為未登入 */ }
-function currentUser() { return (db.users || []).find(u => u.id === sessionUserId) || null; }
-function canEdit() { return currentUser()?.role === "admin"; }
-function isSales() { return currentUser()?.role === "sales"; }
+function currentUser() {
+  if (cloudMode()) return cloudUser();
+  return (db.users || []).find(u => u.id === sessionUserId) || null;
+}
+// 網頁版：能不能改要看目前打開的是哪個專案
+function onProjectPage() { return view.page === "project" || view.page === "item"; }
+function canEdit() { return cloudMode() ? onProjectPage() && managesProject(currentProject()) : currentUser()?.role === "admin"; }
+function isSales() {
+  if (cloudMode()) return onProjectPage() ? !canEdit() : !isCloudOwner() && !managesAny();
+  return currentUser()?.role === "sales";
+}
+function canAddProject() { return cloudMode() ? isCloudOwner() : canEdit(); }
 function setSession(id) {
   sessionUserId = id;
   try { id ? sessionStorage.setItem(SESSION_KEY, id) : sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* 存不了就只在這次開啟有效 */ }
@@ -401,6 +412,7 @@ function setSession(id) {
 
 let loginMode = "choose";   // choose：兩個按鈕；admin：輸入管理員密碼
 function renderLogin(error) {
+  if (cloudMode()) return renderCloudLogin();
   return `
   <div class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-lg w-full max-w-sm p-7 space-y-4">
@@ -425,7 +437,7 @@ function renderLogin(error) {
         <span class="text-2xl">🔐</span>
         <span><span class="block font-semibold text-slate-800">管理員登入</span><span class="block text-xs text-slate-500">需要密碼，可以修改資料</span></span>
       </button>
-      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，${driveReady() ? "再按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入" : "再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔"}，就能看到最新進度。</p>`}`}
+      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔，就能看到最新進度。</p>`}`}
     </div>
   </div>`;
 }
@@ -442,7 +454,7 @@ function enterAs(u) {
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-login]");
-  if (!b || currentUser()) return;
+  if (!b || cloudMode() || currentUser()) return;
   const k = b.dataset.login;
   if (k === "viewer") enterAs(viewerUser());
   else { loginMode = k === "admin" ? "admin" : "choose"; showLogin(); }
@@ -457,6 +469,7 @@ document.addEventListener("submit", e => {
 
 // ---- 登入設定（管理員）：修改管理員密碼 ----
 function renderAccounts() {
+  if (cloudMode()) return renderCloudManagers();
   const isDefault = adminUser().password === DEFAULT_ADMIN_PASSWORD;
   return `
   <div class="max-w-xl space-y-4">
@@ -470,7 +483,7 @@ function renderAccounts() {
   </div>`;
 }
 const AUTH_ACTIONS = {
-  logout: () => { setSession(null); driveToken = null; loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
+  logout: () => { if (cloud) { cloudLogout(); return; } setSession(null); driveToken = null; loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
   "change-admin-pw": () => openForm({
     title: "修改管理員密碼",
     okLabel: "儲存",
@@ -655,15 +668,16 @@ function salesProjectSection(p, showTitle) {
 
 // 載入同事傳來的進度檔（JSON）：只換專案資料，這台電腦的登入設定不變
 function salesLoadBar() {
+  if (cloudMode()) return "";   // 網頁版登入後就是雲端最新進度
   const when = db.exportedAt ? new Date(db.exportedAt) : null;
   const fmt = d => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return `
   <div class="bg-white rounded-xl shadow-sm px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3">
     <div class="text-sm text-slate-600">${db.projects.length
       ? `📄 目前顯示的進度${when ? `：<b>${fmt(when)}</b> 匯出` : ""}${db.loadedFile ? `<span class="text-slate-400">（${esc(db.loadedFile)}）</span>` : ""}`
-      : `📂 目前沒有資料：${driveReady() ? "請按「從 Google Drive 更新」，或載入同事傳給你的 JSON 檔。" : "請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。"}`}</div>
-    <div class="flex flex-wrap gap-2">${driveViewerButton()}
-    <label class="${driveReady() ? "border hover:bg-slate-100" : "bg-teal-600 text-white hover:bg-teal-500"} rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label></div>
+      : `📂 目前沒有資料：請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。`}</div>
+    <div class="flex flex-wrap gap-2">
+    <label class="bg-teal-600 text-white hover:bg-teal-500 rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label></div>
   </div>`;
 }
 // 讀取進度檔內容；不是有效的進度檔就回傳 null
@@ -709,7 +723,7 @@ function renderSalesHome() {
   ${salesLoadBar()}
   <p class="text-sm text-slate-500 mb-4">各型號樣品的開發進度、預計完成日與客戶反饋。點型號可以看詳細時程。</p>
   ${salesStatCards(list)}
-  ${db.projects.map(p => salesProjectSection(p, true)).join("") || `<p class="text-sm text-slate-400 bg-white rounded-xl p-8 text-center">目前沒有專案，請先載入進度檔</p>`}`;
+  ${db.projects.map(p => salesProjectSection(p, true)).join("") || `<p class="text-sm text-slate-400 bg-white rounded-xl p-8 text-center">${cloudMode() ? "目前沒有專案" : "目前沒有專案，請先載入進度檔"}</p>`}`;
 }
 function renderSalesProject() {
   const p = currentProject();
@@ -846,15 +860,14 @@ function renderSalesHelp() {
   return `
   <div class="bg-white rounded-xl shadow-sm p-6 max-w-3xl text-sm text-slate-700 space-y-4">
     <section><h3 class="font-semibold mb-1">業務版說明</h3><ul>
-      ${li("「一般登入」只能查看，不能修改；資料由工程（管理員）更新。")}
+      ${li(cloudMode() ? "用管理員分享的 Google 帳號登入。只有專案負責人可以修改自己的專案，其他人只能查看。" : "「一般登入」只能查看，不能修改；資料由工程（管理員）更新。")}
       ${li("「專案總覽」列出所有型號；上方的數字卡可以篩選：開發中、等待客戶回覆、客戶要求修改、已確認通過、進度落後。")}
       ${li("每張型號卡片顯示：目前狀態、完成度、四個階段（設計 → 樣品製作 → 測試 → 交付）、樣品數量、客戶交期、預計完成日與最近一次客戶反饋。")}
       ${li("點型號卡片可以看詳細：各階段的預計完成日、甘特圖（工程排定的每個步驟；測試步驟後面會顯示測試結果）、每次送樣的交付內容與客戶反饋、產品規格與測試結果。")}
     </ul></section>
     <section><h3 class="font-semibold mb-1">載入最新進度</h3><ul>
-      ${li("工程會把進度存成 JSON 檔傳給你（Email / LINE）。在「樣品進度總覽」按「📂 載入進度檔」選這個檔案，就會換成最新進度；上方會顯示這份進度的匯出時間。")}
-      ${li("資料只存在你這台電腦的瀏覽器；收到新的檔案時再載入一次即可。")}
-      ${driveReady() ? li("也可以按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入。第一次要在視窗裡選一次進度檔，之後按一下就會更新。") : ""}
+      ${cloudMode() ? li("登入後就是最新進度，網頁開著時每 30 秒會自動檢查一次；也可以按上方的「🔄 更新」。") : `${li("工程會把進度存成 JSON 檔傳給你（Email / LINE）。在「樣品進度總覽」按「📂 載入進度檔」選這個檔案，就會換成最新進度；上方會顯示這份進度的匯出時間。")}
+      ${li("資料只存在你這台電腦的瀏覽器；收到新的檔案時再載入一次即可。")}`}
     </ul></section>
     <section><h3 class="font-semibold mb-1">狀態說明</h3><ul>
       ${li("<b>設計中 / 樣品製作中 / 樣品測試中 / 準備交付樣品</b>：樣品開發中，目前做到的階段。")}
@@ -876,10 +889,10 @@ function salesGanttRows(p, m, mode) {
       const tag = isEscRow(r) ? "ESC・" : (rows.length > 1 ? "馬達・" : "");
       rowSteps(p, r).filter(s => r.statuses[s.id] !== "不適用").forEach(s => {
         const sc = stepSchedule(r, s.id);
-        out.push({ label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });
+        out.push({ label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });
         stepSubs(r, s).forEach(sub => {
           const k = subKey(s, sub), ss = stepSchedule(r, k);
-          if (r.statuses[k] !== "不適用") out.push({ label: sub.name, sub: true, start: ss.start, end: ss.end, status: r.statuses[k] || "待處理" });
+          if (r.statuses[k] !== "不適用") out.push({ label: sub.name, sub: true, start: ss.start, end: ss.end, status: r.statuses[k] || "待處理", owner: effectiveOwner(r, k) });
         });
       });
     });
@@ -956,7 +969,7 @@ function renderSalesGantt(p, m) {
       bar += `<div class="absolute top-1/2 -translate-y-1/2 z-[6] flex gap-1 whitespace-nowrap" style="left:${at}px">${r.perf.map(rec => `<a href="#perf-${rec.id}" class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] hover:bg-emerald-100" title="${esc(rec.title)}：${esc(perfSummary(rec.rows || []).join("、"))}">📈 ${esc(perfSummary(rec.rows || [])[0] || rec.title)}</a>`).join("")}</div>`;
     }
     return `<div class="flex border-b h-9">
-      <div class="${LW} shrink-0 sticky left-0 z-20 bg-white px-3 flex items-center text-sm truncate ${r.sub ? "pl-6 text-slate-500 text-xs" : r.group ? "font-semibold" : ""}" title="${esc(r.label)}">${r.sub ? "└ " : ""}${esc(r.label)}${r.perf && r.perf.length ? `<a href="#perf-${r.perf[0].id}" class="ml-1 text-emerald-600" title="有測試結果，點一下看完整數據">📈</a>` : ""}${!r.start ? `<span class="ml-auto text-[10px] text-slate-300">未排程</span>` : ""}</div>
+      <div class="${LW} shrink-0 sticky left-0 z-20 bg-white px-3 flex items-center text-sm truncate ${r.sub ? "pl-6 text-slate-500 text-xs" : r.group ? "font-semibold" : ""}" title="${esc(r.label)}"><div class="min-w-0"><div class="truncate leading-tight">${r.sub ? "└ " : ""}${esc(r.label)}</div>${r.owner ? `<div class="truncate text-[10px] leading-tight font-normal text-slate-500" title="負責人：${esc(r.owner)}">👤 ${esc(r.owner)}</div>` : ""}</div>${r.perf && r.perf.length ? `<a href="#perf-${r.perf[0].id}" class="ml-1 text-emerald-600" title="有測試結果，點一下看完整數據">📈</a>` : ""}${!r.start ? `<span class="ml-auto pl-1 shrink-0 text-[10px] text-slate-300">未排程</span>` : ""}</div>
       <div class="relative shrink-0" style="width:${width}px">${bar}</div></div>`;
   };
   return `
@@ -987,7 +1000,7 @@ const SALES_ACTIONS_MAP = {
   "sales-open": el => navigateTo({ page: "item", projectId: el.dataset.project, itemId: el.dataset.id }),
 };
 // 業務帳號允許的動作：只有瀏覽，沒有任何修改
-const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-load"]);
+const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel"]);
 
 </script>
 <script>/* drive-config.js */
@@ -1002,7 +1015,7 @@ const DRIVE_CONFIG = {
 
 </script>
 <script>/* drive.js */
-// ---- Google Drive：管理員上傳進度、同事登入 Google 後載入 ----
+// ---- Google Drive 連線：登入、選檔、讀寫（網頁版的登入與存檔流程在 cloud.js） ----
 // 權限只用 drive.file：只能存取這個程式建立的檔案，或使用者在選檔視窗親自選的檔案。
 // 誰看得到由 Google Drive 的分享名單決定；登入憑證只放在記憶體，關掉網頁就消失。
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
@@ -1010,11 +1023,12 @@ const DRIVE_KEY = "project_mgmt_drive";        // 記住雲端檔案 { fileId, m
 const DRIVE_FILE_NAME = "專案進度.json";
 const DRIVE_API = "https://www.googleapis.com/drive/v3/files";
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
-const DRIVE_FIELDS = "id,name,modifiedTime,trashed";
+const DRIVE_FIELDS = "id,name,modifiedTime,trashed,ownedByMe,capabilities(canEdit),permissions(emailAddress,role)";
 
 let driveToken = null;      // { value, expires }
 let driveBusy = "";         // 進行中的說明文字；空字串 = 沒有在忙
 let driveLibs = null;
+let driveCancelSignIn = null;   // 等待 Google 登入視窗時才有值：呼叫就放棄這次登入
 
 function driveConfigured() { return !!(DRIVE_CONFIG.clientId && DRIVE_CONFIG.apiKey); }
 function driveOnWeb() { return /^https?:$/.test(location.protocol); }   // 直接點兩下開的 HTML 不能登入 Google
@@ -1060,14 +1074,23 @@ function driveLoadLibs() {
   return driveLibs;
 }
 
-async function driveSignIn() {
+// prompt："select_account" 讓使用者選帳號；空字串＝已授權過就不再詢問
+async function driveSignIn(prompt = "", hint = "") {
   if (driveToken && driveToken.expires > Date.now()) return driveToken.value;
   await driveLoadLibs();
-  return new Promise((resolve, reject) => {
+  // 登入視窗可能被擋在後面，或關掉後沒有回報：顯示提示與取消鍵，不要讓按鈕一直卡住
+  let waiting = true;
+  const done = () => { waiting = false; driveCancelSignIn = null; render(); };
+  const signIn = new Promise((resolve, reject) => {
+    driveCancelSignIn = () => reject(DRIVE_CANCELLED);
+    render();
     google.accounts.oauth2.initTokenClient({
       client_id: DRIVE_CONFIG.clientId,
       scope: DRIVE_SCOPE,
+      prompt,
+      ...(hint ? { login_hint: hint } : {}),
       callback: r => {
+        if (!waiting) return;   // 已按取消，忽略晚到的回應
         if (r.error === "access_denied") return reject(driveError("沒有取得 Google 授權，所以沒有進行任何動作。"));
         if (r.error) return reject(driveError(`Google 登入失敗（${r.error}）`));
         if (!google.accounts.oauth2.hasGrantedAllScopes(r, DRIVE_SCOPE)) return reject(driveError("登入時請勾選 Google Drive 的存取權限，才能讀寫進度檔。"));
@@ -1078,14 +1101,15 @@ async function driveSignIn() {
         : driveError(e.type === "popup_failed_to_open" ? "瀏覽器擋住了 Google 登入視窗，請允許這個網站的彈出視窗後再試。" : "Google 登入失敗，請再試一次。")),
     }).requestAccessToken();
   });
+  return signIn.finally(done);
 }
 
 async function driveFetch(url, options = {}) {
   const token = await driveSignIn();
   let res;
   try {
-    res = await fetch(url, { ...options, cache: "no-store", headers: { ...options.headers, Authorization: `Bearer ${token}` } });
-  } catch (e) { throw driveError("連不到 Google Drive，請檢查網路後再試。"); }
+    res = await fetch(url, { ...options, cache: "no-store", signal: AbortSignal.timeout(60000), headers: { ...options.headers, Authorization: `Bearer ${token}` } });
+  } catch (e) { throw driveError(e.name === "TimeoutError" ? "Google Drive 超過 1 分鐘沒有回應，請檢查網路後再試。" : "連不到 Google Drive，請檢查網路後再試。"); }
   if (res.ok) return res;
   let reason = "";
   try { reason = (await res.json()).error?.errors?.[0]?.reason || ""; } catch (e) { /* 沒有詳細原因 */ }
@@ -1122,56 +1146,7 @@ async function driveRun(label, job) {
   if (message) alert(message);
 }
 
-// ---- 管理員：上傳 ----
-// 只上傳專案資料，不包含登入帳號與管理員密碼
-function drivePayload(when) { return JSON.stringify({ exportedAt: when, projects: db.projects }, null, 2); }
-
-async function driveUpload() {
-  if (!db.projects.length) return "目前沒有專案資料，所以沒有上傳（避免把雲端的進度清空）。";
-  const st = driveState();
-  let target = null;
-  if (st.fileId) {
-    try { target = await driveMeta(st.fileId); } catch (e) { if (!e.noAccess) throw e; }
-    if (!target || target.trashed) {
-      await driveAsk("找不到原本的雲端進度檔：可能已刪除，或這次登入了不同的 Google 帳號。\n\n如果登入錯帳號，請按取消、重新整理網頁後再試。\n建立新檔案的話，要重新分享給同事。", "建立新檔案");
-      target = null;
-    } else if (target.modifiedTime !== st.modifiedTime) {
-      await driveAsk("雲端的進度檔在別的地方更新過（例如另一台電腦）。\n繼續上傳會用這台電腦的資料取代它。", "取代雲端檔案", true);
-    } else if (st.stale) {
-      await driveAsk(`這台電腦最近從 JSON 檔載入過資料，可能比雲端的版本（${driveTime(target.modifiedTime)}）舊。\n確定要用這台電腦的資料取代雲端檔案嗎？`, "取代雲端檔案", true);
-    }
-  } else {
-    // 換電腦或清過瀏覽器：先找以前上傳的檔案，避免重複建立、同事的連結失效
-    const q = encodeURIComponent("appProperties has { key='pmProgress' and value='1' } and trashed=false and 'me' in owners");
-    const found = (await (await driveFetch(`${DRIVE_API}?q=${q}&orderBy=modifiedTime desc&pageSize=1&fields=files(${DRIVE_FIELDS})`)).json()).files[0];
-    const names = db.projects.map(p => `・${p.name}`).join("\n");
-    if (found) {
-      await driveAsk(`你的 Google Drive 已經有進度檔（${driveTime(found.modifiedTime)} 更新）。\n要用這台電腦的資料取代它嗎？\n\n${names}`, "取代雲端檔案", true);
-      target = found;
-    } else await driveAsk(`第一次上傳，會在你的 Google Drive 建立「${DRIVE_FILE_NAME}」：\n\n${names}\n\n建立後只有你看得到，要再設定分享給哪些同事。`, "上傳");
-  }
-  if (!canEdit()) throw DRIVE_CANCELLED;
-
-  const when = new Date().toISOString();
-  const body = drivePayload(when);
-  let saved;
-  if (target) {
-    saved = await (await driveFetch(`${DRIVE_UPLOAD}/${encodeURIComponent(target.id)}?uploadType=media&fields=${DRIVE_FIELDS}&supportsAllDrives=true`,
-      { method: "PATCH", headers: { "Content-Type": "application/json" }, body })).json();
-  } else {
-    const b = "pm" + Math.random().toString(36).slice(2) + Date.now();
-    const meta = JSON.stringify({ name: DRIVE_FILE_NAME, mimeType: "application/json", appProperties: { pmProgress: "1" } });
-    saved = await (await driveFetch(`${DRIVE_UPLOAD}?uploadType=multipart&fields=${DRIVE_FIELDS}`, {
-      method: "POST",
-      headers: { "Content-Type": `multipart/related; boundary=${b}` },
-      body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`,
-    })).json();
-  }
-  setDriveState({ fileId: saved.id, modifiedTime: saved.modifiedTime });
-  return target ? "已更新雲端進度。同事按「☁ 從 Google Drive 更新」就會看到。" : "已上傳。接著請按「設定分享對象」加入同事的 Google 帳號，再把同事專用連結傳給他們。";
-}
-
-// ---- 同事：載入 ----
+// ---- 選檔視窗 ----
 function drivePick(fileId) {
   return new Promise((resolve, reject) => {
     const view = new google.picker.DocsView(google.picker.ViewId.DOCS);
@@ -1191,58 +1166,20 @@ function drivePick(fileId) {
       .build().setVisible(true);
   });
 }
-async function driveLoad() {
-  await driveSignIn();
-  let id = driveLinkId() || driveState().fileId;
-  let meta = null;
-  if (id) { try { meta = await driveMeta(id); } catch (e) { if (!e.noAccess) throw e; } }
-  if (!meta) {
-    // 第一次：要在 Google 的視窗選一次檔案，程式才有權限讀取
-    id = await drivePick(id);
-    try { meta = await driveMeta(id); }
-    catch (e) { throw e.noAccess ? driveError("這個 Google 帳號沒有權限看進度檔，請管理員把檔案分享給你登入的帳號。") : e; }
-  }
-  if (meta.trashed) throw driveError("這個進度檔已經被刪除，請向管理員要新的連結。");
-  const text = await (await driveFetch(`${DRIVE_API}/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`)).text();
-  const data = parseProgress(text);
-  if (!data) throw driveError("選到的檔案不是專案管理系統的進度檔。");
-  if (viewerWouldOverwrite()) await driveAsk(VIEWER_OVERWRITE_MESSAGE, "取代", true);
-  applyProgress(data, `Google Drive：${meta.name}`);
-  // 管理員上傳時用 modifiedTime 判斷雲端有沒有被別台更新；載入後這台的資料就等於雲端版本
-  setDriveState({ fileId: id, modifiedTime: meta.modifiedTime });
-  return `已載入最新進度：${data.projects.length} 個專案`;
-}
-
 // ---- 畫面 ----
 function driveTime(iso) {
   const d = new Date(iso), z = n => String(n).padStart(2, "0");
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${z(d.getHours())}:${z(d.getMinutes())}`;
 }
-function renderDriveAdmin() {
-  const st = driveState();
-  const body = !driveOnWeb()
-    ? `<p class="text-sm text-slate-600">Google Drive 只能在網頁版使用。請在網頁版用「匯入還原」載入資料後再上傳。</p>`
-    : !driveConfigured()
-    ? `<p class="text-sm text-amber-700">尚未設定 Google 連線。請依照「Google雲端設定步驟.md」取得用戶端 ID 和 API 金鑰，填入 drive-config.js。</p>`
-    : `
-      <p class="text-sm text-slate-600">把目前的進度上傳到你的 Google Drive（不包含管理員密碼）。只有你分享的 Google 帳號看得到。</p>
-      <button data-action="drive-upload" ${driveBusy ? "disabled" : ""} class="bg-teal-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-teal-500 disabled:opacity-50">${driveBusy ? esc(driveBusy) : "☁ 上傳到 Google Drive"}</button>
-      ${st.fileId ? `
-      <p class="text-xs text-slate-500">雲端版本：${driveTime(st.modifiedTime)}</p>
-      <div class="flex flex-wrap gap-2">
-        <a href="https://drive.google.com/file/d/${encodeURIComponent(st.fileId)}/view" target="_blank" rel="noopener" class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100">👥 設定分享對象</a>
-        <button data-action="drive-copy-link" class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100">🔗 複製同事專用連結</button>
-      </div>
-      <p class="text-xs text-slate-500">分享時請保持「限制」，加入同事的 Google 帳號，權限選「檢視者」。不要改成「知道連結的任何人」。</p>` : ""}`;
-  return `<div class="border-t pt-4 space-y-3"><h3 class="font-semibold text-slate-800 text-sm">☁ Google Drive</h3>${body}</div>`;
-}
-function driveViewerButton() {
-  if (!driveReady()) return "";
-  return `<button data-action="drive-load" ${driveBusy ? "disabled" : ""} class="bg-teal-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-teal-500 disabled:opacity-50">${driveBusy ? esc(driveBusy) : "☁ 從 Google Drive 更新"}</button>`;
+function driveBusyLabel() { return driveCancelSignIn ? "等待 Google 登入…" : driveBusy; }
+function driveWaitingHint() {
+  if (!driveCancelSignIn) return "";
+  return `<div class="flex flex-wrap items-center gap-3 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800">
+    <span>請在跳出的 Google 視窗完成登入。沒看到視窗的話，可能被擋在後面，請看工作列；或按取消後再試一次。</span>
+    <button data-action="drive-cancel" class="border border-amber-300 bg-white rounded-lg px-3 py-1 hover:bg-amber-100">取消</button></div>`;
 }
 const DRIVE_ACTIONS = {
-  "drive-upload": () => driveRun("處理中…", driveUpload),
-  "drive-load": () => driveRun("載入中…", driveLoad),
+  "drive-cancel": () => { if (driveCancelSignIn) driveCancelSignIn(); },
   "drive-copy-link": () => {
     const link = driveShareLink(driveState().fileId);
     const manual = () => appPrompt("請複製這個連結傳給同事：", link);
@@ -1252,6 +1189,482 @@ const DRIVE_ACTIONS = {
 };
 // 先載入 Google 程式，按按鈕時登入視窗才不會被瀏覽器當成廣告擋掉
 if (driveReady()) driveLoadLibs().catch(() => { /* 按按鈕時會再試並顯示原因 */ });
+
+</script>
+<script>/* cloud.js */
+// ---- 網頁版：Google 登入、專案負責人、自動存到 Google Drive ----
+// 雲端檔案內容：{ exportedAt, access: { 專案id: [負責人的 Google 帳號] }, projects: [...] }
+// 誰看得到由 Drive 的共用名單決定；誰能改哪個專案由 access 決定，而且要有 Drive 的「編輯者」權限。
+// 只有檔案擁有者（系統管理員）能指定負責人、新增與刪除專案。
+// 每次存檔都先讀雲端最新版，只換掉自己改過的專案，其他負責人的修改不會被蓋掉。
+// 名單只存在雲端檔案，不寫在程式裡（程式碼是公開的）。
+const CLOUD_DRAFT_KEY = "project_mgmt_cloud_draft";   // 還沒存到雲端的修改；存成功就清掉
+const CLOUD_SAVE_DELAY = 1500, CLOUD_VERIFY_DELAY = 3000, CLOUD_POLL = 30000;
+
+let cloud = null;        // 登入後：{ email, name, fileId, owner, canWrite, access, base, ... }
+let cloudNotFound = false;
+let cloudTimer = null;
+
+function cloudMode() { return driveReady(); }   // 直接點兩下開的單一檔案版不能登入 Google，沿用原本的登入方式
+// Gmail 不分大小寫、也不看點號
+function emailKey(s) {
+  const [name, host = ""] = String(s || "").trim().toLowerCase().split("@");
+  return host === "gmail.com" ? `${name.split("+")[0].replace(/\./g, "")}@${host}` : `${name}@${host}`;
+}
+function inEmails(list, email) { return (list || []).some(x => emailKey(x) === emailKey(email)); }
+function projectManagers(id) { return (cloud && (cloud.accessDraft[id] || cloud.access[id])) || []; }
+function managesProject(p) { return !!(cloud && p && cloud.canWrite && inEmails(projectManagers(p.id), cloud.email)); }
+function managesAny() { return !!cloud && db.projects.some(managesProject); }
+function isCloudOwner() { return !!cloud && cloud.owner; }
+function cloudUser() {
+  return cloud && { id: "google", name: cloud.name || cloud.email, role: cloud.owner ? "owner" : managesAny() ? "manager" : "reader" };
+}
+// 網頁版每個按鈕的權限
+function cloudActionAllowed(name) {
+  if (!cloud) return name === "drive-cancel";
+  if (SALES_ALLOWED.has(name) || name === "export-backup" || name === "export-csv") return true;
+  if (name === "new-project" || name === "cloud-managers") return cloud.owner;
+  if (name === "delete-project") return cloud.owner && canEdit();
+  if (name === "import-backup") return managesAny();
+  return canEdit();
+}
+
+// ---- 讀寫 ----
+function driveTokenOk() { return !!driveToken && driveToken.expires > Date.now(); }
+async function cloudContent(id) {
+  const data = parseProgress(await (await driveFetch(`${DRIVE_API}/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`)).text());
+  if (!data) throw driveError("選到的檔案不是專案管理系統的進度檔。");
+  return data;
+}
+async function cloudWrite(id, data) {
+  const body = JSON.stringify({ exportedAt: new Date().toISOString(), access: data.access, projects: data.projects }, null, 2);
+  return (await driveFetch(`${DRIVE_UPLOAD}/${encodeURIComponent(id)}?uploadType=media&fields=${DRIVE_FIELDS}&supportsAllDrives=true`,
+    { method: "PATCH", headers: { "Content-Type": "application/json" }, body })).json();
+}
+async function cloudAccount() {
+  return (await (await driveFetch("https://www.googleapis.com/drive/v3/about?fields=user(displayName,emailAddress)")).json()).user;
+}
+function cloudSetMeta(c, meta) {
+  c.modifiedTime = meta.modifiedTime;
+  c.owner = !!meta.ownedByMe;
+  c.canWrite = !!(meta.capabilities && meta.capabilities.canEdit);
+  c.permissions = meta.permissions || null;   // 只有能管理共用的人拿得到
+}
+// 整份換成雲端版本（呼叫前要確定沒有未儲存的修改）
+function cloudUse(c, data, meta) {
+  cloudSetMeta(c, meta);
+  c.access = data.access || {};
+  c.accessDraft = {};
+  c.conflicts = [];
+  c.base = Object.fromEntries(data.projects.map(p => [p.id, { rev: p.rev || "", json: JSON.stringify(p) }]));
+  db = { projects: data.projects, exportedAt: data.exportedAt || null };
+}
+
+// ---- 登入 ----
+async function cloudFindFile() {
+  let id = driveLinkId() || driveState().fileId || "";
+  if (id) {
+    try { return await driveMeta(id); } catch (e) { if (!e.noAccess) throw e; }
+  } else {
+    const q = encodeURIComponent("appProperties has { key='pmProgress' and value='1' } and trashed=false");
+    const found = (await (await driveFetch(`${DRIVE_API}?q=${q}&orderBy=modifiedTime desc&pageSize=1&fields=files(${DRIVE_FIELDS})`)).json()).files[0];
+    if (found) return found;
+  }
+  // 第一次：要在 Google 的視窗選一次檔案，程式才有權限讀取
+  cloudNotFound = true;
+  id = await drivePick(id);
+  try { return await driveMeta(id); }
+  catch (e) { throw e.noAccess ? driveError("這個 Google 帳號沒有權限看進度檔，請管理員把檔案分享給你登入的帳號。") : e; }
+}
+async function cloudLogin() {
+  driveToken = null;   // 每次登入都重新選帳號
+  await driveSignIn("select_account");
+  const user = await cloudAccount();
+  const meta = await cloudFindFile();
+  if (meta.trashed) throw driveError("這個進度檔已經被刪除，請向管理員要新的連結。");
+  await cloudOpen(user, meta);
+}
+async function cloudOpen(user, meta) {
+  let data = await cloudContent(meta.id), setup = false;
+  // 舊格式（還沒有負責人名單）：由檔案擁有者轉成新格式
+  if (!data.access && meta.ownedByMe) {
+    const local = loadDB();
+    if (local.projects.length && !local.viewerCopy && driveState().fileId === meta.id && JSON.stringify(local.projects) !== JSON.stringify(data.projects)) {
+      const useLocal = await new Promise(resolve => openAppDialog({
+        message: `這台電腦的資料和雲端（${driveTime(meta.modifiedTime)}）不一樣，要用哪一份繼續？\n\n沒有選的那一份不會再出現在網頁版。`,
+        okLabel: "用這台電腦的資料", cancelLabel: "用雲端的資料", onOk: () => resolve(true), onCancel: () => resolve(false),
+      }));
+      if (useLocal) data.projects = local.projects;
+    }
+    data.access = {};
+    data.projects.forEach(p => { p.rev = p.rev || uid("r"); });
+    meta = await cloudWrite(meta.id, data);
+    setup = true;
+  }
+  const c = { email: user.emailAddress, name: user.displayName, fileId: meta.id, status: "saved", message: "" };
+  cloud = c;
+  cloudNotFound = false;
+  setDriveState({ fileId: meta.id, modifiedTime: meta.modifiedTime });
+  cloudUse(c, data, meta);
+  cloudRestoreDraft(c);
+  navHistory = [];
+  view = { page: setup || (c.owner && data.projects.some(p => !projectManagers(p.id).length)) ? "accounts" : "home", projectId: null, tab: "items" };
+  if (cloudHasChanges()) cloudSchedule();
+}
+// 登入已過期（Google 每次只給 1 小時）：重新登入同一個帳號後繼續存檔
+async function cloudRenew() {
+  const c = cloud;
+  driveToken = null;
+  await driveSignIn("", c.email);
+  const user = await cloudAccount();
+  if (cloud !== c) return;
+  if (emailKey(user.emailAddress) !== emailKey(c.email)) { driveToken = null; throw driveError(`請用原本的帳號 ${c.email} 登入。`); }
+  if (cloudHasChanges()) cloudSave();
+  else { cloudSetStatus("saved"); cloudRefresh(); }
+}
+// 建立新的雲端檔案：這台電腦原有的專案會一起放進去
+async function cloudCreate() {
+  if (!driveTokenOk()) await driveSignIn("select_account");
+  const user = await cloudAccount();
+  const projects = loadDB().projects;
+  await driveAsk(`要在 ${user.emailAddress} 的 Google Drive 建立新的「${DRIVE_FILE_NAME}」嗎？\n${projects.length ? `會放入這台電腦的 ${projects.length} 個專案。` : "會從空白開始。"}\n\n如果你是要看同事分享的進度，請按取消，改用同事傳給你的連結。`, "建立");
+  const b = "pm" + Math.random().toString(36).slice(2) + Date.now();
+  const info = JSON.stringify({ name: DRIVE_FILE_NAME, mimeType: "application/json", appProperties: { pmProgress: "1" } });
+  projects.forEach(p => { p.rev = p.rev || uid("r"); });
+  const body = JSON.stringify({ exportedAt: new Date().toISOString(), access: {}, projects }, null, 2);
+  const meta = await (await driveFetch(`${DRIVE_UPLOAD}?uploadType=multipart&fields=${DRIVE_FIELDS}`, {
+    method: "POST",
+    headers: { "Content-Type": `multipart/related; boundary=${b}` },
+    body: `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${info}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${b}--`,
+  })).json();
+  await cloudOpen(user, meta);
+}
+function cloudLogout() {
+  const leave = () => {
+    clearTimeout(cloudTimer);
+    cloud = null;
+    driveToken = null;
+    document.querySelectorAll(".app-dialog").forEach(x => x.remove());
+    db = loadDB();
+    navHistory = [];
+    view = { page: "home", projectId: null, tab: "items" };
+    render();
+  };
+  if (cloudHasChanges()) appConfirm("還有修改沒存到雲端。\n現在登出的話，修改會留在這台電腦，下次用同一個帳號登入時再存。", leave, { okLabel: "仍要登出" });
+  else leave();
+}
+
+// ---- 修改與存檔 ----
+function projectChanged(p) {
+  const b = cloud.base[p.id];
+  return b ? managesProject(p) && JSON.stringify(p) !== b.json : cloud.owner;
+}
+function cloudDeletedIds() { return cloud.owner ? Object.keys(cloud.base).filter(id => !db.projects.some(p => p.id === id)) : []; }
+function cloudHasChanges() {
+  return !!cloud && (db.projects.some(projectChanged) || cloudDeletedIds().length > 0 || Object.keys(cloud.accessDraft).length > 0);
+}
+// saveDB() 在網頁版會走到這裡
+function cloudChanged() {
+  if (!cloudHasChanges()) return;
+  cloudSaveDraft();
+  if (cloud.status !== "conflict" && cloud.status !== "denied") cloudSetStatus("dirty");
+  cloudSchedule();
+}
+function cloudSchedule() { clearTimeout(cloudTimer); cloudTimer = setTimeout(() => cloudSave(), CLOUD_SAVE_DELAY); }
+function cloudSaveDraft() {
+  const c = cloud;
+  try {
+    if (!cloudHasChanges()) { localStorage.removeItem(CLOUD_DRAFT_KEY); return; }
+    localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify({
+      email: c.email, fileId: c.fileId, access: c.accessDraft,
+      projects: db.projects.filter(projectChanged).map(p => ({ rev: c.base[p.id] ? c.base[p.id].rev : null, project: p })),
+    }));
+  } catch (e) { /* 存不了草稿：仍會存到雲端，關閉網頁前也會提醒 */ }
+}
+function cloudRestoreDraft(c) {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(CLOUD_DRAFT_KEY)); } catch (e) { /* 沒有草稿 */ }
+  if (!d || d.fileId !== c.fileId || emailKey(d.email) !== emailKey(c.email)) return;
+  if (c.owner) c.accessDraft = d.access || {};
+  (d.projects || []).forEach(({ rev, project }) => {
+    const i = db.projects.findIndex(p => p.id === project.id);
+    if (i < 0) { if (rev === null && c.owner) db.projects.push(normalizeProject(project)); return; }
+    if (!managesProject(project)) return;
+    db.projects[i] = normalizeProject(project);
+    c.base[project.id] = { rev: rev || "", json: "" };   // 版本和雲端不同時，存檔會發現並詢問
+  });
+}
+
+async function cloudSave(forceIds = []) {
+  const c = cloud;
+  if (!c) return;
+  clearTimeout(cloudTimer);
+  if (c.saving) { c.again = true; return; }
+  if (!cloudHasChanges()) { cloudSaveDraft(); cloudSetStatus("saved"); return; }
+  if (!driveTokenOk()) { cloudSetStatus("expired"); return; }
+  c.saving = true;
+  c.again = false;
+  cloudSetStatus("saving");
+  try {
+    const meta = await driveMeta(c.fileId);
+    const data = await cloudContent(c.fileId);
+    if (cloud !== c) return;
+    if (meta.trashed) throw driveError("雲端的進度檔已經被刪除，請聯絡管理員。");
+    if (!meta.capabilities?.canEdit) throw driveError("你在 Google Drive 的權限是「檢視者」，不能存檔，請管理員改成「編輯者」。");
+    const draft = c.owner ? { ...c.accessDraft } : {};
+    const access = { ...(data.access || {}), ...draft };
+    const sent = [], conflicts = [], denied = [];
+    db.projects.filter(projectChanged).forEach(p => {
+      const b = c.base[p.id], i = data.projects.findIndex(x => x.id === p.id), remote = data.projects[i];
+      if (b && (!remote || !inEmails(access[p.id], c.email))) { denied.push(p.name); return; }
+      if (remote && (!b || (remote.rev || "") !== b.rev) && !forceIds.includes(p.id)) { conflicts.push(p.id); return; }
+      const copy = JSON.parse(JSON.stringify(p));
+      copy.rev = uid("r");
+      if (remote) data.projects[i] = copy; else data.projects.push(copy);
+      sent.push({ id: p.id, copy, prev: remote ? remote.rev || "" : null });
+    });
+    const removed = cloudDeletedIds().filter(id => {
+      const remote = data.projects.find(x => x.id === id);
+      if (remote && (remote.rev || "") !== c.base[id].rev) { denied.push(remote.name); return false; }   // 刪除前剛好有人更新
+      return true;
+    });
+    data.projects = data.projects.filter(x => !removed.includes(x.id));
+    removed.forEach(id => delete access[id]);
+    if (sent.length || removed.length || Object.keys(draft).length) {
+      const othersChanged = meta.modifiedTime !== c.modifiedTime;
+      const saved = await cloudWrite(c.fileId, { access, projects: data.projects });
+      if (cloud !== c) return;
+      c.access = access;
+      Object.keys(draft).forEach(id => { if (c.accessDraft[id] === draft[id]) delete c.accessDraft[id]; });
+      removed.forEach(id => delete c.base[id]);
+      sent.forEach(s => {
+        c.base[s.id] = { rev: s.copy.rev, json: JSON.stringify(s.copy) };
+        const p = db.projects.find(x => x.id === s.id);
+        if (p) p.rev = s.copy.rev;   // 存檔途中又改的內容會留著，等下一次存
+      });
+      c.modifiedTime = othersChanged ? "" : saved.modifiedTime;   // 別人也改過：下次檢查時重新讀取
+      c.savedAt = saved.modifiedTime;
+      setTimeout(() => cloudVerify(c, sent, draft), CLOUD_VERIFY_DELAY);
+    }
+    c.conflicts = conflicts;
+    cloudSaveDraft();
+    if (conflicts.length) cloudSetStatus("conflict");
+    else if (denied.length) cloudSetStatus("denied", `「${denied.join("、")}」已被刪除、更新，或你已不是負責人，所以沒有存檔。`);
+    else if (cloudHasChanges()) { cloudSetStatus("dirty"); cloudSchedule(); }
+    else cloudSetStatus("saved");
+  } catch (e) {
+    if (cloud !== c) return;
+    if (!e.friendly) console.error(e);
+    if (!driveTokenOk()) cloudSetStatus("expired");
+    else cloudSetStatus("error", e.friendly ? e.message : "發生未預期的錯誤");
+  } finally {
+    c.saving = false;
+    if (cloud === c && c.again && !["conflict", "denied", "expired"].includes(c.status)) cloudSchedule();
+  }
+}
+// 兩位負責人剛好同一秒存檔時，後存的可能蓋掉先存的：隔幾秒確認自己的版本還在，不在就再存一次
+async function cloudVerify(c, sent, draft) {
+  if (cloud !== c || !driveTokenOk()) return;
+  try {
+    const data = await cloudContent(c.fileId);
+    if (cloud !== c || c.saving) return;
+    let lost = false;
+    sent.forEach(s => {
+      const b = c.base[s.id], remote = data.projects.find(x => x.id === s.id);
+      if (!b || b.rev !== s.copy.rev) return;   // 之後又存過新版
+      if (!remote && s.prev === null) { delete c.base[s.id]; lost = true; }
+      else if (remote && s.prev !== null && (remote.rev || "") === s.prev) { c.base[s.id] = { rev: s.prev, json: "" }; lost = true; }
+    });
+    Object.keys(draft).forEach(id => {
+      if (c.accessDraft[id] || c.access[id] !== draft[id]) return;
+      if (data.projects.some(p => p.id === id) && JSON.stringify((data.access || {})[id]) !== JSON.stringify(draft[id])) { c.accessDraft[id] = draft[id]; lost = true; }
+    });
+    if (lost) { cloudSaveDraft(); cloudSave(); }
+  } catch (e) { /* 這次沒確認到，下次存檔或更新時會再比對 */ }
+}
+
+// ---- 取得別人的更新 ----
+function cloudUserBusy() {
+  const el = document.activeElement;
+  return !!document.querySelector(".app-dialog") || !!(el && el.matches("#app input, #app textarea, #app select"));
+}
+async function cloudRefresh(manual = false) {
+  const c = cloud;
+  if (!c || c.saving || c.refreshing) return;
+  if (!driveTokenOk()) { if (c.status !== "conflict" && c.status !== "denied") cloudSetStatus("expired"); return; }
+  if (cloudHasChanges()) { if (c.status === "error" || manual) cloudSave(); return; }
+  if (!manual && cloudUserBusy()) return;
+  c.refreshing = true;
+  try {
+    const meta = await driveMeta(c.fileId);
+    if (cloud !== c) return;
+    if (meta.trashed) throw driveError("雲端的進度檔已經被刪除，請聯絡管理員。");
+    if (meta.modifiedTime !== c.modifiedTime) {
+      const data = await cloudContent(c.fileId);
+      if (cloud !== c || c.saving || cloudHasChanges() || (!manual && cloudUserBusy())) return;
+      cloudUse(c, data, meta);
+    } else cloudSetMeta(c, meta);   // 共用權限可能改過
+    c.status = "saved";
+    c.message = "";
+    if (manual || !cloudUserBusy()) render(); else cloudSetStatus("saved");
+  } catch (e) {
+    if (cloud !== c) return;
+    if (e.noAccess) { alert("你已經沒有權限看這個進度檔，請聯絡管理員。"); cloud = null; driveToken = null; db = loadDB(); render(); return; }
+    cloudSetStatus(driveTokenOk() ? "error" : "expired", e.friendly ? e.message : "更新失敗");
+  } finally { c.refreshing = false; }
+}
+// 放棄自己的修改，改用雲端版本
+async function cloudDiscard() {
+  const c = cloud, meta = await driveMeta(c.fileId), data = await cloudContent(c.fileId);
+  if (cloud !== c) return;
+  cloudUse(c, data, meta);
+  cloudSaveDraft();
+  c.status = "saved";
+  c.message = "";
+}
+setInterval(() => { if (cloud && document.visibilityState === "visible") cloudRefresh(); }, CLOUD_POLL);
+document.addEventListener("visibilitychange", () => { if (cloud && document.visibilityState === "visible") cloudRefresh(); });
+window.addEventListener("beforeunload", e => { if (cloudHasChanges()) { e.preventDefault(); e.returnValue = ""; } });
+
+// 從備份還原：只還原自己負責、而且目前還在的專案
+function cloudImport(data) {
+  const mine = data.projects.filter(x => managesProject(db.projects.find(p => p.id === x.id)));
+  if (!mine.length) { alert("這個備份裡沒有你負責的專案。"); return; }
+  appConfirm(`會用備份取代你負責的專案：\n${mine.map(p => `・${p.name}`).join("\n")}\n\n其他專案不受影響。確定要還原嗎？`, () => {
+    db.projects = db.projects.map(p => {
+      const x = mine.find(m => m.id === p.id);
+      return x ? { ...normalizeProject(x), rev: p.rev } : p;
+    });
+    commit();
+  }, { danger: true, okLabel: "還原" });
+}
+
+// ---- 畫面 ----
+function cloudSetStatus(status, message = "") {
+  cloud.status = status;
+  cloud.message = message;
+  const el = document.getElementById("cloud-status");   // 只更新這一小塊，不打斷正在輸入的欄位
+  if (el) el.innerHTML = cloudStatusHTML();
+}
+function cloudStatusHTML() {
+  const c = cloud;
+  const btn = (action, label) => `<button data-action="${action}" class="border bg-white rounded-lg px-2.5 py-0.5 hover:bg-slate-100">${label}</button>`;
+  const box = (cls, text, buttons = "") => `<div class="inline-flex flex-wrap items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${cls}"><span>${text}</span>${buttons}</div>`;
+  const calm = "bg-white text-slate-500", warn = "bg-amber-50 border-amber-200 text-amber-800", bad = "bg-rose-50 border-rose-200 text-rose-700";
+  switch (c.status) {
+    case "dirty": return box(calm, "☁ 等待儲存…");
+    case "saving": return box(calm, "☁ 儲存中…");
+    case "expired": return box(warn, cloudHasChanges() ? "Google 登入已過期，修改還沒存到雲端。" : "Google 登入已過期，重新登入才會繼續更新。", btn("cloud-renew", "重新登入"));
+    case "conflict": return box(bad, `「${esc(db.projects.filter(p => c.conflicts.includes(p.id)).map(p => p.name).join("、"))}」在別的地方也改過，你的修改還沒儲存。`, btn("cloud-keep-mine", "用我的版本") + btn("cloud-discard", "改用雲端版本"));
+    case "denied": return box(bad, esc(c.message), btn("cloud-discard", "重新載入雲端版本"));
+    case "error": return box(bad, `${cloudHasChanges() ? "還沒存到雲端" : "無法更新"}：${esc(c.message)}`, btn("cloud-refresh", "重試"));
+    default: return box(calm, `☁ ${c.savedAt ? `已儲存 ${driveTime(c.savedAt)}` : db.exportedAt ? `雲端版本 ${driveTime(db.exportedAt)}` : "已連到雲端"}`, btn("cloud-refresh", "🔄 更新"));
+  }
+}
+function cloudReadonlyNote() {
+  const page = view.page === "project" || view.page === "item";
+  const listed = page && currentProject() && inEmails(projectManagers(currentProject().id), cloud.email);
+  const text = listed && !cloud.canWrite ? "你是這個專案的負責人，但在 Google Drive 的權限是「檢視者」。請管理員改成「編輯者」，才能修改。"
+    : page ? "唯讀：只有這個專案的負責人可以修改。" : "唯讀：你可以查看所有專案。";
+  return `<div class="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded-lg px-3 py-1.5 inline-block">👀 ${text}</div>`;
+}
+function renderCloudLogin() {
+  return `
+  <div class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl shadow-lg w-full max-w-sm p-7 space-y-4">
+      <div class="text-center">
+        <div class="text-4xl">📋</div>
+        <h1 class="text-xl font-bold text-slate-800 mt-2">專案管理系統</h1>
+        <p class="text-xs text-slate-500 mt-1">請用管理員分享的 Google 帳號登入</p>
+      </div>
+      <button data-login="google" ${driveBusy ? "disabled" : ""} class="w-full bg-slate-800 text-white rounded-xl px-4 py-3 text-sm font-medium hover:bg-slate-700 disabled:opacity-50">${driveBusy ? esc(driveBusyLabel()) : "使用 Google 登入"}</button>
+      ${driveWaitingHint()}
+      <p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">專案負責人可以修改自己負責的專案，其他專案只能查看。第一次登入時，請在跳出的視窗選「${DRIVE_FILE_NAME}」。</p>
+      ${cloudNotFound && !driveBusy && !driveLinkId() ? `<button data-login="create" class="w-full text-xs text-slate-500 hover:text-slate-700 underline">我是管理員，要建立新的進度檔</button>` : ""}
+    </div>
+  </div>`;
+}
+// 系統管理員：指定每個專案的負責人
+function renderCloudManagers() {
+  const note = email => {
+    if (!cloud.permissions) return "";
+    const perm = cloud.permissions.find(x => emailKey(x.emailAddress) === emailKey(email));
+    if (!perm) return `<span class="text-rose-600">⚠ 還沒在 Google Drive 共用</span>`;
+    return ["owner", "writer", "organizer", "fileOrganizer"].includes(perm.role) ? `<span class="text-emerald-700">✓ 可以修改</span>` : `<span class="text-rose-600">⚠ Drive 要改成「編輯者」</span>`;
+  };
+  return `
+  <div class="max-w-2xl space-y-4">
+    <div class="bg-white rounded-xl shadow-sm p-5">
+      <h3 class="font-semibold text-slate-800">👥 專案負責人</h3>
+      <p class="text-xs text-slate-500 mt-1">負責人可以修改自己的專案，其他人只能查看（包括你自己）。只有你能指定負責人、新增和刪除專案。</p>
+      <div class="divide-y mt-3">
+        ${db.projects.map(p => `
+        <div class="flex items-start justify-between gap-3 py-3">
+          <div class="min-w-0">
+            <div class="font-medium text-slate-800 truncate">${esc(p.name)}</div>
+            ${projectManagers(p.id).map(m => `<div class="text-xs text-slate-600 mt-1">${esc(m)}　${note(m)}</div>`).join("") || `<div class="text-xs text-amber-700 mt-1">還沒指定，目前沒有人可以修改</div>`}
+          </div>
+          <button data-action="cloud-managers" data-id="${p.id}" class="shrink-0 border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">設定負責人</button>
+        </div>`).join("") || `<p class="text-sm text-slate-400 py-3">還沒有專案</p>`}
+      </div>
+    </div>
+    <div class="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600 space-y-3">
+      <h3 class="font-semibold text-slate-800">☁ 加入同事</h3>
+      <ol class="list-decimal ml-5 space-y-1">
+        <li>在 Google Drive 共用「${DRIVE_FILE_NAME}」：負責人選「<b>編輯者</b>」，只要看的人選「<b>檢視者</b>」，一般存取權保持「限制」。</li>
+        <li>在 Google Cloud 的「目標對象」把同事加到測試使用者。</li>
+        <li>把下面的連結傳給同事。</li>
+      </ol>
+      <div class="flex flex-wrap gap-2">
+        <a href="https://drive.google.com/file/d/${encodeURIComponent(cloud.fileId)}/view" target="_blank" rel="noopener" class="border rounded-lg px-4 py-2 hover:bg-slate-100">👥 打開 Drive 設定共用</a>
+        <button data-action="drive-copy-link" class="border rounded-lg px-4 py-2 hover:bg-slate-100">🔗 複製同事專用連結</button>
+      </div>
+      <p class="text-xs text-slate-400">「編輯者」之間的專案分工由這個系統控制，不是 Google Drive 控制：編輯者若直接改 Drive 上的檔案，還是能動到所有內容，所以只把編輯者給信任的負責人。</p>
+    </div>
+  </div>`;
+}
+function cloudManagersForm(p) {
+  openForm({
+    title: `設定負責人：${p.name}`,
+    fields: [{ key: "emails", label: "負責人的 Google 帳號（多人用逗號分開；留空 = 沒有人能修改）", value: projectManagers(p.id).join(", "), full: true, placeholder: "name@gmail.com" }],
+    onSave: v => {
+      const list = v.emails.split(/[\s,，、;；]+/).filter(Boolean);
+      const bad = list.find(x => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+      if (bad) return `「${bad}」不是有效的 Google 帳號`;
+      const unique = list.filter((x, i) => list.findIndex(y => emailKey(y) === emailKey(x)) === i);
+      if (cloudHasChanges() && projectChanged(p) && !inEmails(unique, cloud.email)) return "這個專案還有你的修改沒存到雲端，請等儲存完再換負責人";
+      cloud.accessDraft[p.id] = unique;
+      cloudChanged();
+      render();
+    },
+  });
+}
+function renderCloudBackup() {
+  return `
+  <div class="bg-white rounded-xl shadow-sm p-5 max-w-2xl space-y-4">
+    <p class="text-sm text-slate-600">修改會自動存到 Google Drive。重要的時候可以另外匯出一份備份檔。</p>
+    <div class="flex flex-wrap gap-2">
+      <button data-action="export-backup" class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100">⬇ 匯出備份</button>
+      ${managesAny() ? `<label class="border rounded-lg px-4 py-2 text-sm hover:bg-slate-100 cursor-pointer">⬆ 從備份還原<input type="file" accept=".json,application/json" data-change="import-backup" class="hidden"></label>` : ""}
+    </div>
+    <p class="text-xs text-slate-400">還原只會取代你負責的專案，其他專案不受影響。</p>
+  </div>`;
+}
+
+const CLOUD_ACTIONS = {
+  "cloud-refresh": () => cloudRefresh(true),
+  "cloud-renew": () => driveRun("登入中…", cloudRenew),
+  "cloud-keep-mine": () => appConfirm("用你的版本取代雲端版本？\n別的地方對這個專案的修改會被蓋掉。", () => cloudSave([...cloud.conflicts]), { danger: true, okLabel: "用我的版本" }),
+  "cloud-discard": () => appConfirm("改用雲端版本？\n你還沒儲存的修改會消失，無法復原。", () => driveRun("載入中…", cloudDiscard), { danger: true, okLabel: "放棄我的修改" }),
+  "cloud-managers": el => cloudManagersForm(db.projects.find(p => p.id === el.dataset.id)),
+};
+["cloud-refresh", "cloud-renew", "cloud-keep-mine", "cloud-discard", "drive-copy-link"].forEach(a => SALES_ALLOWED.add(a));
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-login]");
+  if (!b || cloud || !cloudMode()) return;
+  if (b.dataset.login === "google") driveRun("登入中…", cloudLogin);
+  if (b.dataset.login === "create") driveRun("處理中…", cloudCreate);
+});
 
 </script>
 <script>/* app.js */
@@ -1272,7 +1685,8 @@ function goBack() {
   render();
 }
 // 只有管理者能存檔；業務帳號就算觸發了修改也不會寫入
-function commit() { if (!canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
+// 網頁版的權限由 cloud.js 逐一專案檢查，沒有權限的修改不會存到雲端
+function commit() { if (!cloud && !canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
 
 // 使用者輸入的文字一律跳脫，避免被當成 HTML
 function esc(s) {
@@ -1325,7 +1739,7 @@ function setRepeatCount(p, it, k, n) {
   [motor, escRowOf(p, motor)].filter(Boolean).forEach(row => {
     row.repeatRounds = row.repeatRounds || {};
     const old = row.repeatRounds[k] ?? 0;   // 還沒開始這一次送樣 = 0 輪（不能用預設值，否則新步驟不會寫入狀態）
-    for (let j = n + 1; j <= old; j++) p.repeatSteps.forEach(t => { const id = repeatStepId(k, j, t.id); delete row.statuses[id]; if (row.schedule) delete row.schedule[id]; });
+    for (let j = n + 1; j <= old; j++) p.repeatSteps.forEach(t => { const id = repeatStepId(k, j, t.id); delete row.statuses[id]; if (row.schedule) delete row.schedule[id]; dropOwners(row, x => x === id); });
     // 新增的輪：設計變更沿用這一次第 1 輪的選擇（第 1 輪不用改，之後加的輪也預設不適用）
     for (let j = Math.max(old, 0) + 1; j <= n; j++) p.repeatSteps.forEach(t => {
       const first = row.statuses[repeatStepId(k, 1, t.id)];
@@ -1372,6 +1786,17 @@ const DAY_MS = 86400000;
 function isoToDay(iso) { const [y, m, d] = iso.split("-").map(Number); return Math.round(Date.UTC(y, m - 1, d) / DAY_MS); }
 function dayToISO(day) { return new Date(day * DAY_MS).toISOString().slice(0, 10); }
 function shortDate(iso) { const [, m, d] = iso.split("-"); return `${+m}/${+d}`; }
+// ---- 步驟負責人 ----
+// 存在 it.owners[步驟id]（子步驟用「步驟id~子步驟id」）；子步驟沒填就沿用所屬步驟的負責人
+function stepOwner(it, id) { return (it.owners || {})[id] || ""; }
+function effectiveOwner(it, id) { return stepOwner(it, id) || (id.includes("~") ? stepOwner(it, id.split("~")[0]) : ""); }
+function setStepOwner(it, id, name) {
+  it.owners = it.owners || {};
+  if (name) it.owners[id] = name; else delete it.owners[id];
+}
+function dropOwners(it, match) { if (it.owners) Object.keys(it.owners).filter(match).forEach(id => delete it.owners[id]); }
+// 輸入時的建議名單：這個專案已填過的負責人
+function projectOwners(p) { return [...new Set(p.items.flatMap(it => Object.values(it.owners || {})))].sort((a, b) => a.localeCompare(b, "zh-Hant")); }
 function stepSchedule(item, stepId) { return (item.schedule || {})[stepId] || {}; }
 // 排程開始日到了：「待處理」自動改成「進行中」。
 // 記住是依哪個開始日轉的（it.autoStarted），之後手動改回待處理不會再被轉；改了開始日則重新判斷
@@ -1513,6 +1938,7 @@ function progressBar(ratio, height = "h-2") {
 function render() {
   autoStartSteps();
   if (!currentUser()) { document.getElementById("app").innerHTML = renderLogin(); return; }
+  if (cloud && view.page === "accounts" && !cloud.owner) view = { page: "home", projectId: null, tab: "items" };
   if (isSales() && !["home", "project", "item", "help"].includes(view.page)) view = { page: "home", projectId: null, tab: "items" };
   const main = document.querySelector("main");
   const mainTop = main ? main.scrollTop : 0;
@@ -1561,10 +1987,10 @@ function renderLayout() {
           ${db.projects.map(p => navItem("📁", `<div class="truncate">${esc(p.name)}</div><div class="text-xs text-slate-400">${pct(projectProgress(p))}</div>`,
             `data-action="open-project" data-id="${p.id}" title="${esc(p.name)}（${pct(projectProgress(p))}）"`, (view.page === "project" || view.page === "item") && view.projectId === p.id)).join("")
             || `<p class="${NAV_LABEL} pl-4 text-xs text-slate-500">尚無專案</p>`}
-          ${canEdit() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
+          ${canAddProject() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
           <div class="border-t border-slate-700 my-2 mx-2"></div>
-          ${canEdit() ? navItem("💾", "資料備份", `data-action="nav" data-page="backup" title="資料備份"`, view.page === "backup") : ""}
-          ${canEdit() ? navItem("🔐", "登入設定", `data-action="nav" data-page="accounts" title="登入設定"`, view.page === "accounts") : ""}
+          ${(cloud ? cloud.owner || managesAny() : canEdit()) ? navItem("💾", "資料備份", `data-action="nav" data-page="backup" title="資料備份"`, view.page === "backup") : ""}
+          ${canAddProject() ? navItem(cloud ? "👥" : "🔐", cloud ? "專案負責人" : "登入設定", `data-action="nav" data-page="accounts" title="${cloud ? "專案負責人" : "登入設定"}"`, view.page === "accounts") : ""}
           ${navItem("📖", "操作說明", `data-action="nav" data-page="help" title="操作說明"`, view.page === "help")}
         </nav>
         <div class="border-t border-slate-700 py-2 shrink-0 text-sm">
@@ -1582,7 +2008,7 @@ function renderLayout() {
         <button data-action="back" class="border rounded-xl px-3 py-2 text-sm text-slate-600 hover:bg-slate-100 ${navHistory.length ? "" : "invisible"}">← 上一頁</button>
         <h2 class="text-lg font-bold text-slate-800 truncate">${esc(pageTitle())}</h2>
       </div>
-      ${isSales() ? `<div class="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded-lg px-3 py-1.5 mb-4 inline-block">💼 業務檢視（唯讀）：資料由工程更新，這裡只能查看。</div>` : ""}
+      ${cloud ? `<div class="flex flex-wrap items-center gap-2 mb-4"><div id="cloud-status">${cloudStatusHTML()}</div>${isSales() ? cloudReadonlyNote() : ""}</div>` : isSales() ? `<div class="text-xs text-teal-700 bg-teal-50 border border-teal-100 rounded-lg px-3 py-1.5 mb-4 inline-block">💼 業務檢視（唯讀）：資料由工程更新，這裡只能查看。</div>` : ""}
       ${renderPage()}
     </main>
   </div>`;
@@ -1591,7 +2017,7 @@ function renderLayout() {
 function pageTitle() {
   if (view.page === "project") return currentProject()?.name || "";
   if (view.page === "item") return `${currentProject()?.name || ""}　›　型號 ${currentItem() ? itemName(currentItem()) : ""}`;
-  return { home: isSales() ? "樣品進度總覽" : "專案總覽", backup: "資料備份與還原", help: "操作說明", accounts: "登入設定" }[view.page] || "";
+  return { home: isSales() ? "樣品進度總覽" : "專案總覽", backup: "資料備份與還原", help: "操作說明", accounts: cloud ? "專案負責人" : "登入設定" }[view.page] || "";
 }
 function renderPage() {
   if (isSales()) {
@@ -1623,7 +2049,7 @@ function renderHome() {
     ${statCard("需求總量", `${all.reduce((s, p) => s + projectQty(p), 0)} pcs`)}
     ${statCard("平均完成度", pct(avg))}
   </div>
-  <div class="flex justify-end mb-4">
+  <div class="flex justify-end mb-4 ${canAddProject() ? "" : "hidden"}">
     <button data-action="new-project" class="bg-slate-800 text-white rounded-xl px-4 py-2 text-sm font-medium hover:bg-slate-700">➕ 新增專案</button>
   </div>
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1635,6 +2061,7 @@ function renderHome() {
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
             <h3 class="font-semibold text-slate-800 truncate">${esc(p.name)}</h3>
+            ${cloud ? `<span class="inline-block mt-1 px-2 py-0.5 rounded-full text-[11px] ${managesProject(p) ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}">${managesProject(p) ? "✏ 你負責" : "👀 只能查看"}</span>` : ""}
             <p class="text-xs text-slate-500 mt-1 line-clamp-2">${esc(p.description) || "（無說明）"}</p>
           </div>
           <span class="text-2xl font-bold text-slate-700 shrink-0">${pct(ratio)}</span>
@@ -1672,7 +2099,7 @@ function renderProject() {
     <div class="flex gap-2">
       <button data-action="edit-project" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">✏ 編輯專案</button>
       <button data-action="export-csv" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⬇ 匯出 CSV</button>
-      <button data-action="delete-project" class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除專案</button>
+      <button data-action="delete-project" ${canAddProject() ? "" : "hidden"} class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除專案</button>
     </div>
   </div>
   <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-4">
@@ -1698,7 +2125,7 @@ function renderOverdue(p) {
   const list = [];
   p.items.forEach(it => {
     const name = `${it.model}${isEscRow(it) ? " ESC" : ""}`;
-    itemOverdueSteps(p, it).forEach(r => list.push({ it, name, what: r.s.name, end: r.end, days: r.days }));
+    itemOverdueSteps(p, it).forEach(r => list.push({ it, name, what: r.s.name, owner: effectiveOwner(it, r.s.id), end: r.end, days: r.days }));
     if (!isEscRow(it)) { const d = itemDueOverdueDays(p, it); if (d) list.push({ it, name, what: "預計交期", end: parseDueDate(itemInfo(p, it).due), days: d, due: true }); }
   });
   if (!list.length) return "";
@@ -1711,7 +2138,8 @@ function renderOverdue(p) {
         <span class="font-bold text-slate-800">${esc(r.name)}</span>
         <span class="text-slate-600">・${esc(r.what)}</span>
         <span class="text-slate-400">（${r.due ? "交期" : "預計完成"} ${shortDate(r.end)}）</span>
-        <span class="text-rose-600 font-semibold">逾期 ${r.days} 天</span>
+        <span class="text-rose-600 font-semibold">逾期 ${r.days} 天</span>${r.owner ? `
+        <span class="text-slate-600">👤 ${esc(r.owner)}</span>` : ""}
       </button>`).join("")}
     </div>
   </div>`;
@@ -1787,14 +2215,16 @@ function itemsTable(p, rows, key) {
               const v = it.statuses[s.id] || "待處理";
               const late = stepOverdueDays(it, s);
               const subs = stepSubs(it, s);
+              const owner = stepOwner(it, s.id);
+              const ownerTag = owner ? `<div class="w-20 text-[10px] text-slate-500 text-center leading-tight mt-0.5 truncate" title="負責人：${esc(owner)}">👤 ${esc(owner)}</div>` : "";
               if (subs.length) {
                 const sv = subs.map(sub => it.statuses[subKey(s, sub)] || "待處理");
                 return `<td class="px-1 py-1 ${late ? "bg-rose-50" : ""}" title="${esc(subs.map((sub, i) => `${sub.name}：${sv[i]}`).join("\n"))}${late ? `\n已逾期 ${late} 天` : ""}\n（由子步驟彙總，點一下到型號頁修改）">
                   <button data-action="open-item" data-id="${it.id}" class="block w-20 rounded px-1 py-1 text-xs text-center ${STEP_STATUS_CLASS[v]} ${late ? "ring-2 ring-rose-500" : ""}">${v}</button>
                   <div class="text-[10px] text-slate-500 text-center leading-tight mt-0.5">子步驟 ${sv.filter(x => x === "已完成").length}/${sv.filter(x => x !== "不適用").length}</div>
-                  ${late ? `<div class="text-[10px] text-rose-600 font-semibold text-center leading-tight">逾期 ${late} 天</div>` : ""}</td>`;
+                  ${late ? `<div class="text-[10px] text-rose-600 font-semibold text-center leading-tight">逾期 ${late} 天</div>` : ""}${ownerTag}</td>`;
               }
-              return `<td class="px-1 py-1 ${late ? "bg-rose-50" : ""}" ${late ? `title="預計 ${stepSchedule(it, s.id).end} 完成，已逾期 ${late} 天"` : ""}><select data-change="status" data-item="${it.id}" data-step="${s.id}" class="status-select w-20 rounded px-1 py-1 text-xs ${STEP_STATUS_CLASS[v]} ${late ? "ring-2 ring-rose-500" : ""}">${STEP_STATUSES.map(o => `<option ${o === v ? "selected" : ""}>${o}</option>`).join("")}</select>${late ? `<div class="text-[10px] text-rose-600 font-semibold text-center leading-tight mt-0.5">逾期 ${late} 天</div>` : ""}</td>`;
+              return `<td class="px-1 py-1 ${late ? "bg-rose-50" : ""}" ${late ? `title="預計 ${stepSchedule(it, s.id).end} 完成，已逾期 ${late} 天"` : ""}><select data-change="status" data-item="${it.id}" data-step="${s.id}" class="status-select w-20 rounded px-1 py-1 text-xs ${STEP_STATUS_CLASS[v]} ${late ? "ring-2 ring-rose-500" : ""}">${STEP_STATUSES.map(o => `<option ${o === v ? "selected" : ""}>${o}</option>`).join("")}</select>${late ? `<div class="text-[10px] text-rose-600 font-semibold text-center leading-tight mt-0.5">逾期 ${late} 天</div>` : ""}${ownerTag}</td>`;
             }).join("")}
             <td class="px-2 py-2"><div class="text-xs font-semibold text-right mb-1">${pct(ratio)}</div>${progressBar(ratio)}</td>
             <td class="px-2 py-2 whitespace-nowrap">
@@ -1884,6 +2314,7 @@ function removeLastRoundFromItem(p, it) {
   roundSteps(v, r).forEach(s => {
     it.statuses[s.id] = "不適用";
     if (it.schedule) delete it.schedule[s.id];
+    dropOwners(it, x => x === s.id);
   });
   cleanupRounds(v);
 }
@@ -1894,7 +2325,7 @@ function cleanupRounds(p) {
     if (p.items.some(x => steps.some(s => x.statuses[s.id] !== "不適用"))) break;
     const ids = new Set(steps.map(s => s.id));
     p.steps = p.steps.filter(s => !ids.has(s.id));
-    p.items.forEach(x => ids.forEach(id => { delete x.statuses[id]; if (x.schedule) delete x.schedule[id]; }));
+    p.items.forEach(x => ids.forEach(id => { delete x.statuses[id]; if (x.schedule) delete x.schedule[id]; dropOwners(x, o => o === id); }));
   }
 }
 
@@ -2024,16 +2455,22 @@ function renderItemDetail() {
     ${today >= min && today <= max ? `<div class="absolute top-0 bottom-0 w-0.5 bg-rose-500 z-10" style="left:${x(today) + GANTT_DAY_W / 2}px"></div>` : ""}
     ${dueDay !== null && dueDay >= min && dueDay <= max ? `<div class="absolute top-0 bottom-0 border-l-2 border-dashed border-amber-500 z-10" style="left:${x(dueDay) + GANTT_DAY_W / 2}px"></div>` : ""}`;
 
+  const ownerInput = r => {
+    const inherited = r.sub ? stepOwner(it, r.s.id.split("~")[0]) : "";
+    return `<input type="text" list="owner-list" data-change="owner" data-step="${r.s.id}" value="${esc(stepOwner(it, r.s.id))}" placeholder="${esc(inherited || "負責人")}" aria-label="${esc(r.s.name)} 負責人" title="${esc(stepOwner(it, r.s.id) || (inherited ? `沒填，沿用步驟負責人：${inherited}` : "填寫負責人"))}" class="border rounded px-1.5 py-1 text-xs w-24 bg-white">`;
+  };
   const leftRows = rows.map(r => r.hasSubs ? `
     <div class="flex items-center gap-2 px-3 border-b bg-slate-50" style="height:${GANTT_ROW_H}px">
       <div class="w-28 text-sm font-semibold truncate" title="${esc(r.s.name)}（狀態與日期由子步驟彙總）">▾ ${esc(r.s.name)}</div>
       <span class="w-20 rounded px-1 py-1 text-xs text-center ${STEP_STATUS_CLASS[r.status]}" title="由子步驟彙總">${esc(r.status)}</span>
+      ${ownerInput(r)}
       <div class="text-xs text-slate-500 w-32 leading-5">${r.start ? `${r.start}<br>${r.end || ""}` : "排子步驟日期"}</div>
       <span class="w-9 text-right text-xs text-slate-500">${r.sd !== null && r.ed !== null ? `${r.ed - r.sd + 1} 天` : ""}</span>
     </div>` : `
     <div class="flex items-center gap-2 px-3 border-b" style="height:${GANTT_ROW_H}px">
       <div class="w-28 text-sm ${r.sub ? "text-slate-600 pl-3" : "font-medium"} truncate" title="${esc(r.s.name)}${r.parallel ? "（與前一項同時進行）" : ""}">${r.sub ? (r.parallel ? "∥ " : "└ ") : ""}${esc(r.s.name)}</div>
       <select data-change="status" data-item="${it.id}" data-step="${r.s.id}" class="status-select w-20 rounded px-1 py-1 text-xs ${STEP_STATUS_CLASS[r.status]}">${STEP_STATUSES.map(o => `<option ${o === r.status ? "selected" : ""}>${o}</option>`).join("")}</select>
+      ${ownerInput(r)}
       <div class="flex flex-col gap-0.5">
         <input type="date" data-change="sched" data-step="${r.s.id}" data-field="start" value="${esc(r.start || "")}" title="開始日期" class="border rounded px-1 py-0 text-xs w-32 h-6">
         <input type="date" data-change="sched" data-step="${r.s.id}" data-field="end" value="${esc(r.end || "")}" title="結束日期" class="border rounded px-1 py-0 text-xs w-32 h-6">
@@ -2047,7 +2484,7 @@ function renderItemDetail() {
       const late = !r.hasSubs && !["已完成", "不適用"].includes(r.status) && r.ed < today;
       const w = (r.ed - r.sd + 1) * GANTT_DAY_W;
       bar = `<div class="absolute ${r.hasSubs ? "top-5 bottom-5 opacity-60" : "top-2.5 bottom-2.5"} rounded ${late ? "bg-rose-500" : GANTT_BAR_CLASS[r.status]} text-white text-[11px] px-1.5 flex items-center overflow-hidden whitespace-nowrap shadow-sm z-[5]"
-        style="left:${x(r.sd)}px;width:${w}px" title="${esc(r.s.name)}：${r.start} ~ ${r.end}（${esc(r.status)}${late ? "，已逾期" : ""}）">${w >= 70 ? `${shortDate(r.start)}–${shortDate(r.end)}` : ""}</div>`;
+        style="left:${x(r.sd)}px;width:${w}px" title="${esc(r.s.name)}：${r.start} ~ ${r.end}（${esc(r.status)}${late ? "，已逾期" : ""}）${effectiveOwner(it, r.s.id) ? `，負責人 ${esc(effectiveOwner(it, r.s.id))}` : ""}">${w >= 70 ? `${shortDate(r.start)}–${shortDate(r.end)}` : ""}</div>`;
     }
     return `<div class="relative border-b ${r.hasSubs ? "bg-slate-50/60" : ""}" style="height:${GANTT_ROW_H}px">${bar}</div>`;
   }).join("");
@@ -2122,11 +2559,12 @@ function renderItemDetail() {
         <button data-action="auto-schedule" class="bg-slate-800 text-white rounded-lg px-3 py-1.5 text-sm hover:bg-slate-700">⚡ 快速排程</button>
       </div>
     </div>
+    <datalist id="owner-list">${projectOwners(p).map(n => `<option value="${esc(n)}"></option>`).join("")}</datalist>
     ${steps.length ? `
     <div class="flex border rounded-lg overflow-hidden">
       <div class="shrink-0 border-r bg-white">
         <div class="flex items-end px-3 pb-1 text-xs text-slate-500 border-b bg-slate-50" style="height:48px">
-          <span class="w-28">步驟</span><span class="w-20 ml-2">狀態</span><span class="ml-2">開始 / 結束</span>
+          <span class="w-28">步驟</span><span class="w-20 ml-2">狀態</span><span class="w-24 ml-2">負責人</span><span class="ml-2">開始 / 結束</span>
         </div>
         ${leftRows}
       </div>
@@ -2257,6 +2695,7 @@ function cancelDelivery(p, it) {
       Object.keys(row.statuses).filter(id => id.startsWith(prefix)).forEach(id => delete row.statuses[id]);
       if (row.schedule) Object.keys(row.schedule).filter(id => id.startsWith(prefix)).forEach(id => delete row.schedule[id]);
       if (row.autoStarted) Object.keys(row.autoStarted).filter(id => id.startsWith(prefix)).forEach(id => delete row.autoStarted[id]);
+      dropOwners(row, id => id.startsWith(prefix));
       if (row.repeatRounds) delete row.repeatRounds[k];
     });
     it.deliveries = (it.deliveries || []).filter(d => d.no !== k);
@@ -2506,6 +2945,7 @@ function autoScheduleForm(p, it) {
 
 // ---- 資料備份 ----
 function renderBackup() {
+  if (cloud) return renderCloudBackup();
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 max-w-2xl space-y-4">
     <p class="text-sm text-slate-600">資料存在這台電腦的瀏覽器裡，換電腦不會自動同步。先「匯出備份」存成 JSON 檔（Chrome / Edge 會讓你選擇儲存位置與檔名），帶到另一台電腦後用「匯入還原」讀取即可。</p>
@@ -2518,7 +2958,6 @@ function renderBackup() {
       <h3 class="font-semibold text-slate-800 text-sm">📤 分享進度給同事</h3>
       <p class="text-sm text-slate-600 mt-1">按「匯出備份」存成 JSON 檔，用 Email / LINE 傳給同事。同事打開網頁版、按「一般登入」，再按「📂 載入進度檔」選這個檔案，就會看到和你一樣的進度（同事只能查看）。進度更新後重新匯出、再傳一次即可。</p>
     </div>
-    ${renderDriveAdmin()}
   </div>`;
 }
 
@@ -2526,10 +2965,10 @@ function renderHelp() {
   const li = (t) => `<li class="ml-5 list-disc">${t}</li>`;
   return `
   <div class="bg-white rounded-xl shadow-sm p-6 max-w-3xl text-sm text-slate-700 space-y-4">
-    <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${cloudMode() ? `${li("用 Google 帳號登入。專案負責人可以修改自己負責的專案，其他專案只能查看。")}${li("修改會自動存到 Google Drive，上方會顯示「已儲存」；網頁開著時每 30 秒檢查一次別人的更新。")}${li("Google 登入 1 小時後會過期，上方出現提示時按「重新登入」就會繼續存檔，沒存到的修改不會消失。")}${li("系統管理員（雲端檔案的擁有者）在左側「👥 專案負責人」指定負責人，也只有管理員能新增和刪除專案。")}` : `${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}`}</ul></section>
     <section><h3 class="font-semibold mb-1">1. 建立專案</h3><ul>${li("左側或總覽頁按「新增專案」，輸入名稱並選擇步驟範本（無刷馬達 13 步驟、一般專案或空白）。")}${li("之後可在專案頁「⚙ 步驟設定」新增、改名、刪除、調整順序。")}</ul></section>
     <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置選「馬達 + ESC」時，表格會多一列 ESC：馬達列追蹤馬達步驟，ESC 列追蹤 ESC 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。")}${li("ESC 列的規格、數量、交期跟著馬達列；改回「僅馬達」會移除 ESC 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("每個步驟和子步驟都可以填「負責人」，填過的名字下次會出現在建議名單；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 ESC 的測試次數分開計算。")}${li("在進度主表點型號（或 ESC 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「二次・設計變更」「二次・樣品測試」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 ESC 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 送樣測試記錄」按「新增測試記錄」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
@@ -2608,6 +3047,7 @@ function projectForm(p) {
         const np = { id: uid("p"), name: v.name, description: v.description, baseDate: v.baseDate, createdAt: todayISO(), steps: stepsFromTemplate(v.template), items: [] };
         np.repeatSteps = defaultRepeatSteps();
         db.projects.push(np);
+        if (cloud) cloud.accessDraft[np.id] = [cloud.email];   // 先由建立的人負責，之後可以改
         saveDB(db);
         navigateTo({ page: "project", projectId: np.id, tab: "items" });
       } else {
@@ -2710,11 +3150,15 @@ async function downloadFile(name, content, type) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
+function ownerSummary(p, it) {
+  return rowSteps(p, it).flatMap(s => [[s.id, s.name], ...stepSubs(it, s).map(sub => [subKey(s, sub), `${s.name}・${sub.name}`])])
+    .filter(([id]) => stepOwner(it, id) && it.statuses[id] !== "不適用").map(([id, name]) => `${name}：${stepOwner(it, id)}`).join("；");
+}
 function exportProjectCSV(p) {
   const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const csvCols = groupColumns(p, p.items, Math.max(1, ...p.items.map(it => deliveryNo(parentOf(p, it)))));
-  const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", ...csvCols.map(s => s.name), "完成度", "目前總體階段", "詳細備註"];
-  const rows = p.items.map(it => { const i = itemInfo(p, it); return [it.model, isEscRow(it) ? "ESC" : "馬達", `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, ...csvCols.map(s => rowHasStep(p, it, s) ? it.statuses[s.id] : ""), pct(itemProgress(p, it)), itemStageLabel(p, it), it.note]; });
+  const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", ...csvCols.map(s => s.name), "完成度", "目前總體階段", "步驟負責人", "詳細備註"];
+  const rows = p.items.map(it => { const i = itemInfo(p, it); return [it.model, isEscRow(it) ? "ESC" : "馬達", `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, ...csvCols.map(s => rowHasStep(p, it, s) ? it.statuses[s.id] : ""), pct(itemProgress(p, it)), itemStageLabel(p, it), ownerSummary(p, it), it.note]; });
   const csv = "﻿" + [head, ...rows].map(r => r.map(cell).join(",")).join("\r\n");
   downloadFile(`${p.name}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
 }
@@ -2819,6 +3263,7 @@ const ACTIONS = {
       p.items.forEach(it => {
         Object.keys(it.statuses).filter(match).forEach(id => delete it.statuses[id]);
         if (it.schedule) Object.keys(it.schedule).filter(match).forEach(id => delete it.schedule[id]);
+        dropOwners(it, match);
       });
       commit();
     }, { danger: true, okLabel: "刪除" });
@@ -2846,7 +3291,7 @@ const ACTIONS = {
     appConfirm(`確定刪除「${s.name}」的子步驟「${sub.name}」？\n所有型號在這個子步驟的狀態和日期都會刪除。`, () => {
       s.subs = s.subs.filter(x => x !== sub);
       const k = subKey(s, sub);
-      p.items.forEach(it => { delete it.statuses[k]; if (it.schedule) delete it.schedule[k]; if (it.autoStarted) delete it.autoStarted[k]; });
+      p.items.forEach(it => { delete it.statuses[k]; if (it.schedule) delete it.schedule[k]; if (it.autoStarted) delete it.autoStarted[k]; dropOwners(it, id => id === k); });
       commit();
     }, { danger: true, okLabel: "刪除" });
   },
@@ -2859,6 +3304,18 @@ const ACTIONS = {
 };
 
 const CHANGES = {
+  // 只存檔、不重畫整頁，才能用 Tab 鍵一路往下填
+  owner: el => {
+    const p = currentProject(), it = currentItem(), id = el.dataset.step;
+    el.value = el.value.trim();
+    setStepOwner(it, id, el.value);
+    db.viewerCopy = false;
+    saveDB(db);
+    el.title = el.value || "填寫負責人";
+    if (!id.includes("~")) document.querySelectorAll('input[data-change="owner"]').forEach(x => { if (x.dataset.step.startsWith(id + "~")) x.placeholder = el.value || "負責人"; });
+    const list = document.getElementById("owner-list");
+    if (list) list.innerHTML = projectOwners(p).map(n => `<option value="${esc(n)}"></option>`).join("");
+  },
   status: el => {
     const p = currentProject();
     const it = p.items.find(i => i.id === el.dataset.item);
@@ -2905,6 +3362,7 @@ const CHANGES = {
       let data;
       try { data = JSON.parse(reader.result); } catch (e) { alert("檔案不是有效的 JSON 備份"); return; }
       if (!data || !Array.isArray(data.projects)) { alert("這不是專案管理系統的備份檔"); return; }
+      if (cloud) { cloudImport(data); return; }
       appConfirm(`備份內有 ${data.projects.length} 個專案。\n匯入後會取代目前所有資料，確定要匯入？`, () => {
         data.projects.forEach(normalizeProject);
         // 舊備份沒有帳號：沿用目前的帳號，避免匯入後無法登入
@@ -2927,18 +3385,18 @@ const CHANGES = {
 document.addEventListener("click", e => {
   const el = e.target.closest("[data-action]");
   if (!el || !document.getElementById("app").contains(el)) return;
-  if (!canEdit() && !SALES_ALLOWED.has(el.dataset.action)) return;   // 業務 / 未登入：只能瀏覽
+  if (cloudMode() ? !cloudActionAllowed(el.dataset.action) : !canEdit() && !SALES_ALLOWED.has(el.dataset.action)) return;   // 業務 / 未登入：只能瀏覽
   const fn = ACTIONS[el.dataset.action];
   if (fn) { e.stopPropagation(); fn(el); }
 });
 document.addEventListener("change", e => {
   const el = e.target.closest("[data-change]");
-  if (!el || !canEdit()) return;
+  if (!el || !(cloudMode() ? cloudActionAllowed(el.dataset.change) : canEdit())) return;
   const fn = CHANGES[el.dataset.change];
   if (fn) fn(el);
 });
 
-Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS);
+Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS);
 render();
 // 滑鼠滾輪停在已選取的數字欄位上會偷偷改數字（例如輪數 1 變 10）→ 先取消選取
 document.addEventListener("wheel", e => { const el = document.activeElement; if (el && el.type === "number" && e.target === el) el.blur(); }, { passive: true });

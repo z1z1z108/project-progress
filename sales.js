@@ -160,15 +160,16 @@ function salesProjectSection(p, showTitle) {
 
 // 載入同事傳來的進度檔（JSON）：只換專案資料，這台電腦的登入設定不變
 function salesLoadBar() {
+  if (cloudMode()) return "";   // 網頁版登入後就是雲端最新進度
   const when = db.exportedAt ? new Date(db.exportedAt) : null;
   const fmt = d => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   return `
   <div class="bg-white rounded-xl shadow-sm px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3">
     <div class="text-sm text-slate-600">${db.projects.length
       ? `📄 目前顯示的進度${when ? `：<b>${fmt(when)}</b> 匯出` : ""}${db.loadedFile ? `<span class="text-slate-400">（${esc(db.loadedFile)}）</span>` : ""}`
-      : `📂 目前沒有資料：${driveReady() ? "請按「從 Google Drive 更新」，或載入同事傳給你的 JSON 檔。" : "請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。"}`}</div>
-    <div class="flex flex-wrap gap-2">${driveViewerButton()}
-    <label class="${driveReady() ? "border hover:bg-slate-100" : "bg-teal-600 text-white hover:bg-teal-500"} rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label></div>
+      : `📂 目前沒有資料：請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。`}</div>
+    <div class="flex flex-wrap gap-2">
+    <label class="bg-teal-600 text-white hover:bg-teal-500 rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label></div>
   </div>`;
 }
 // 讀取進度檔內容；不是有效的進度檔就回傳 null
@@ -214,7 +215,7 @@ function renderSalesHome() {
   ${salesLoadBar()}
   <p class="text-sm text-slate-500 mb-4">各型號樣品的開發進度、預計完成日與客戶反饋。點型號可以看詳細時程。</p>
   ${salesStatCards(list)}
-  ${db.projects.map(p => salesProjectSection(p, true)).join("") || `<p class="text-sm text-slate-400 bg-white rounded-xl p-8 text-center">目前沒有專案，請先載入進度檔</p>`}`;
+  ${db.projects.map(p => salesProjectSection(p, true)).join("") || `<p class="text-sm text-slate-400 bg-white rounded-xl p-8 text-center">${cloudMode() ? "目前沒有專案" : "目前沒有專案，請先載入進度檔"}</p>`}`;
 }
 function renderSalesProject() {
   const p = currentProject();
@@ -351,15 +352,14 @@ function renderSalesHelp() {
   return `
   <div class="bg-white rounded-xl shadow-sm p-6 max-w-3xl text-sm text-slate-700 space-y-4">
     <section><h3 class="font-semibold mb-1">業務版說明</h3><ul>
-      ${li("「一般登入」只能查看，不能修改；資料由工程（管理員）更新。")}
+      ${li(cloudMode() ? "用管理員分享的 Google 帳號登入。只有專案負責人可以修改自己的專案，其他人只能查看。" : "「一般登入」只能查看，不能修改；資料由工程（管理員）更新。")}
       ${li("「專案總覽」列出所有型號；上方的數字卡可以篩選：開發中、等待客戶回覆、客戶要求修改、已確認通過、進度落後。")}
       ${li("每張型號卡片顯示：目前狀態、完成度、四個階段（設計 → 樣品製作 → 測試 → 交付）、樣品數量、客戶交期、預計完成日與最近一次客戶反饋。")}
       ${li("點型號卡片可以看詳細：各階段的預計完成日、甘特圖（工程排定的每個步驟；測試步驟後面會顯示測試結果）、每次送樣的交付內容與客戶反饋、產品規格與測試結果。")}
     </ul></section>
     <section><h3 class="font-semibold mb-1">載入最新進度</h3><ul>
-      ${li("工程會把進度存成 JSON 檔傳給你（Email / LINE）。在「樣品進度總覽」按「📂 載入進度檔」選這個檔案，就會換成最新進度；上方會顯示這份進度的匯出時間。")}
-      ${li("資料只存在你這台電腦的瀏覽器；收到新的檔案時再載入一次即可。")}
-      ${driveReady() ? li("也可以按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入。第一次要在視窗裡選一次進度檔，之後按一下就會更新。") : ""}
+      ${cloudMode() ? li("登入後就是最新進度，網頁開著時每 30 秒會自動檢查一次；也可以按上方的「🔄 更新」。") : `${li("工程會把進度存成 JSON 檔傳給你（Email / LINE）。在「樣品進度總覽」按「📂 載入進度檔」選這個檔案，就會換成最新進度；上方會顯示這份進度的匯出時間。")}
+      ${li("資料只存在你這台電腦的瀏覽器；收到新的檔案時再載入一次即可。")}`}
     </ul></section>
     <section><h3 class="font-semibold mb-1">狀態說明</h3><ul>
       ${li("<b>設計中 / 樣品製作中 / 樣品測試中 / 準備交付樣品</b>：樣品開發中，目前做到的階段。")}
@@ -492,4 +492,4 @@ const SALES_ACTIONS_MAP = {
   "sales-open": el => navigateTo({ page: "item", projectId: el.dataset.project, itemId: el.dataset.id }),
 };
 // 業務帳號允許的動作：只有瀏覽，沒有任何修改
-const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-load"]);
+const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel"]);

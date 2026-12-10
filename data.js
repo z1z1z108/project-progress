@@ -170,6 +170,7 @@ function loadDB() {
 }
 
 function saveDB(d) {
+  if (cloud) { cloudChanged(); return; }   // 網頁版登入後：存到 Google Drive，不動這台電腦原有的資料
   try { localStorage.setItem(STORAGE_KEY, JSON.stringify(d)); }
   catch (e) { alert("無法儲存資料到瀏覽器：" + e.message); }
 }

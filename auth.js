@@ -1,7 +1,8 @@
 // ---- 登入與權限 ----
 // 一般登入：不用密碼，只能查看（業務版畫面）；管理員登入：要密碼，可以修改所有資料
+// 以上是單一檔案版的登入方式；網頁版改用 Google 登入與專案負責人（cloud.js）
 // 注意：密碼存在這台電腦的瀏覽器裡，用來區分誰能修改，不是嚴格的資安保護。
-const ROLE_LABEL = { admin: "管理員", sales: "一般使用者（唯讀）" };
+const ROLE_LABEL = { admin: "管理員", sales: "一般使用者（唯讀）", owner: "系統管理員", manager: "專案負責人", reader: "只能查看" };
 const SESSION_KEY = "project_mgmt_session";
 const DEFAULT_ADMIN_PASSWORD = "123456";
 const DEFAULT_USERS = [
@@ -24,9 +25,18 @@ function viewerUser() { return db.users.find(u => u.role === "sales"); }
 // 登入狀態存在 sessionStorage：關掉瀏覽器就登出，適合多人共用同一台電腦
 let sessionUserId = null;
 try { sessionUserId = sessionStorage.getItem(SESSION_KEY); } catch (e) { /* 無法讀取就視為未登入 */ }
-function currentUser() { return (db.users || []).find(u => u.id === sessionUserId) || null; }
-function canEdit() { return currentUser()?.role === "admin"; }
-function isSales() { return currentUser()?.role === "sales"; }
+function currentUser() {
+  if (cloudMode()) return cloudUser();
+  return (db.users || []).find(u => u.id === sessionUserId) || null;
+}
+// 網頁版：能不能改要看目前打開的是哪個專案
+function onProjectPage() { return view.page === "project" || view.page === "item"; }
+function canEdit() { return cloudMode() ? onProjectPage() && managesProject(currentProject()) : currentUser()?.role === "admin"; }
+function isSales() {
+  if (cloudMode()) return onProjectPage() ? !canEdit() : !isCloudOwner() && !managesAny();
+  return currentUser()?.role === "sales";
+}
+function canAddProject() { return cloudMode() ? isCloudOwner() : canEdit(); }
 function setSession(id) {
   sessionUserId = id;
   try { id ? sessionStorage.setItem(SESSION_KEY, id) : sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* 存不了就只在這次開啟有效 */ }
@@ -34,6 +44,7 @@ function setSession(id) {
 
 let loginMode = "choose";   // choose：兩個按鈕；admin：輸入管理員密碼
 function renderLogin(error) {
+  if (cloudMode()) return renderCloudLogin();
   return `
   <div class="min-h-screen flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl shadow-lg w-full max-w-sm p-7 space-y-4">
@@ -58,7 +69,7 @@ function renderLogin(error) {
         <span class="text-2xl">🔐</span>
         <span><span class="block font-semibold text-slate-800">管理員登入</span><span class="block text-xs text-slate-500">需要密碼，可以修改資料</span></span>
       </button>
-      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，${driveReady() ? "再按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入" : "再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔"}，就能看到最新進度。</p>`}`}
+      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔，就能看到最新進度。</p>`}`}
     </div>
   </div>`;
 }
@@ -75,7 +86,7 @@ function enterAs(u) {
 }
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-login]");
-  if (!b || currentUser()) return;
+  if (!b || cloudMode() || currentUser()) return;
   const k = b.dataset.login;
   if (k === "viewer") enterAs(viewerUser());
   else { loginMode = k === "admin" ? "admin" : "choose"; showLogin(); }
@@ -90,6 +101,7 @@ document.addEventListener("submit", e => {
 
 // ---- 登入設定（管理員）：修改管理員密碼 ----
 function renderAccounts() {
+  if (cloudMode()) return renderCloudManagers();
   const isDefault = adminUser().password === DEFAULT_ADMIN_PASSWORD;
   return `
   <div class="max-w-xl space-y-4">
@@ -103,7 +115,7 @@ function renderAccounts() {
   </div>`;
 }
 const AUTH_ACTIONS = {
-  logout: () => { setSession(null); driveToken = null; loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
+  logout: () => { if (cloud) { cloudLogout(); return; } setSession(null); driveToken = null; loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
   "change-admin-pw": () => openForm({
     title: "修改管理員密碼",
     okLabel: "儲存",
