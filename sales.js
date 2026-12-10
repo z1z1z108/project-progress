@@ -166,9 +166,32 @@ function salesLoadBar() {
   <div class="bg-white rounded-xl shadow-sm px-4 py-3 mb-4 flex flex-wrap items-center justify-between gap-3">
     <div class="text-sm text-slate-600">${db.projects.length
       ? `📄 目前顯示的進度${when ? `：<b>${fmt(when)}</b> 匯出` : ""}${db.loadedFile ? `<span class="text-slate-400">（${esc(db.loadedFile)}）</span>` : ""}`
-      : `📂 目前沒有資料：請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。`}</div>
-    <label class="bg-teal-600 text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-teal-500 cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label>
+      : `📂 目前沒有資料：${driveReady() ? "請按「從 Google Drive 更新」，或載入同事傳給你的 JSON 檔。" : "請按右邊「載入進度檔」，選擇同事傳給你的 JSON 檔。"}`}</div>
+    <div class="flex flex-wrap gap-2">${driveViewerButton()}
+    <label class="${driveReady() ? "border hover:bg-slate-100" : "bg-teal-600 text-white hover:bg-teal-500"} rounded-lg px-4 py-2 text-sm font-medium cursor-pointer">📂 載入進度檔<input type="file" accept=".json,application/json" data-change="viewer-import" class="hidden"></label></div>
   </div>`;
+}
+// 讀取進度檔內容；不是有效的進度檔就回傳 null
+function parseProgress(text) {
+  try {
+    const data = JSON.parse(text);
+    if (!data || !Array.isArray(data.projects)) return null;
+    data.projects.forEach(normalizeProject);
+    return data;
+  } catch (e) { return null; }
+}
+// 這台電腦有管理員編輯的資料（不是載入來的副本）時，載入前要先確認
+const VIEWER_OVERWRITE_MESSAGE = "這台電腦裡有管理員編輯的專案資料。\n載入進度檔會取代它，沒有備份就無法復原。\n\n確定要取代嗎？";
+function viewerWouldOverwrite() { return db.projects.length > 0 && !db.viewerCopy; }
+function applyProgress(data, source) {
+  db.projects = data.projects;
+  db.exportedAt = data.exportedAt || null;
+  db.loadedFile = source;
+  db.viewerCopy = true;
+  saveDB(db);
+  navHistory = [];
+  view = { page: "home", projectId: null, tab: "items" };
+  render();
 }
 document.addEventListener("change", e => {
   const el = e.target.closest("[data-change=viewer-import]");
@@ -176,18 +199,10 @@ document.addEventListener("change", e => {
   const file = el.files[0];
   const reader = new FileReader();
   reader.onload = () => {
-    let data;
-    try { data = JSON.parse(reader.result); } catch (err) { alert("這個檔案不是有效的進度檔（JSON）"); return; }
-    if (!data || !Array.isArray(data.projects)) { alert("這不是專案管理系統的進度檔"); return; }
-    data.projects.forEach(normalizeProject);
-    db.projects = data.projects;
-    db.exportedAt = data.exportedAt || null;
-    db.loadedFile = file.name;
-    saveDB(db);
-    navHistory = [];
-    view = { page: "home", projectId: null, tab: "items" };
-    render();
-    alert(`已載入 ${file.name}：${data.projects.length} 個專案`);
+    const data = parseProgress(reader.result);
+    if (!data) { alert("這不是專案管理系統的進度檔"); return; }
+    const apply = () => { applyProgress(data, file.name); driveMarkStale(); alert(`已載入 ${file.name}：${data.projects.length} 個專案`); };
+    if (viewerWouldOverwrite()) appConfirm(VIEWER_OVERWRITE_MESSAGE, apply, { danger: true, okLabel: "取代" }); else apply();
   };
   reader.readAsText(file);
   el.value = "";
@@ -344,6 +359,7 @@ function renderSalesHelp() {
     <section><h3 class="font-semibold mb-1">載入最新進度</h3><ul>
       ${li("工程會把進度存成 JSON 檔傳給你（Email / LINE）。在「樣品進度總覽」按「📂 載入進度檔」選這個檔案，就會換成最新進度；上方會顯示這份進度的匯出時間。")}
       ${li("資料只存在你這台電腦的瀏覽器；收到新的檔案時再載入一次即可。")}
+      ${driveReady() ? li("也可以按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入。第一次要在視窗裡選一次進度檔，之後按一下就會更新。") : ""}
     </ul></section>
     <section><h3 class="font-semibold mb-1">狀態說明</h3><ul>
       ${li("<b>設計中 / 樣品製作中 / 樣品測試中 / 準備交付樣品</b>：樣品開發中，目前做到的階段。")}
@@ -476,4 +492,4 @@ const SALES_ACTIONS_MAP = {
   "sales-open": el => navigateTo({ page: "item", projectId: el.dataset.project, itemId: el.dataset.id }),
 };
 // 業務帳號允許的動作：只有瀏覽，沒有任何修改
-const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt"]);
+const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-load"]);

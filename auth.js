@@ -58,7 +58,7 @@ function renderLogin(error) {
         <span class="text-2xl">🔐</span>
         <span><span class="block font-semibold text-slate-800">管理員登入</span><span class="block text-xs text-slate-500">需要密碼，可以修改資料</span></span>
       </button>
-      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔，就能看到最新進度。</p>`}`}
+      ${db.projects.length ? "" : `<p class="text-xs text-slate-500 bg-slate-50 rounded-lg p-3 leading-5">第一次使用？按「一般登入」後，${driveReady() ? "再按「☁ 從 Google Drive 更新」，用管理員分享的 Google 帳號登入" : "再按「📂 載入進度檔」選擇同事傳給你的 JSON 檔"}，就能看到最新進度。</p>`}`}
     </div>
   </div>`;
 }
@@ -103,7 +103,7 @@ function renderAccounts() {
   </div>`;
 }
 const AUTH_ACTIONS = {
-  logout: () => { setSession(null); loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
+  logout: () => { setSession(null); driveToken = null; loginMode = "choose"; navHistory = []; view = { page: "home", projectId: null, tab: "items" }; render(); },
   "change-admin-pw": () => openForm({
     title: "修改管理員密碼",
     okLabel: "儲存",

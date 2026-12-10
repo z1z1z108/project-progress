@@ -15,7 +15,7 @@ function goBack() {
   render();
 }
 // 只有管理者能存檔；業務帳號就算觸發了修改也不會寫入
-function commit() { if (!canEdit()) { render(); return; } saveDB(db); render(); }
+function commit() { if (!canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
 
 // 使用者輸入的文字一律跳脫，避免被當成 HTML
 function esc(s) {
@@ -1261,6 +1261,7 @@ function renderBackup() {
       <h3 class="font-semibold text-slate-800 text-sm">📤 分享進度給同事</h3>
       <p class="text-sm text-slate-600 mt-1">按「匯出備份」存成 JSON 檔，用 Email / LINE 傳給同事。同事打開網頁版、按「一般登入」，再按「📂 載入進度檔」選這個檔案，就會看到和你一樣的進度（同事只能查看）。進度更新後重新匯出、再傳一次即可。</p>
     </div>
+    ${renderDriveAdmin()}
   </div>`;
 }
 
@@ -1654,6 +1655,7 @@ const CHANGES = {
         ensureUsers(data);
         if (!data.users.some(u => u.id === sessionUserId)) data.users.push(currentUser());
         db = data;
+        driveMarkStale();
         navHistory = [];
         view = { page: "home", projectId: null, tab: "items" };
         commit();
@@ -1679,7 +1681,7 @@ document.addEventListener("change", e => {
   if (fn) fn(el);
 });
 
-Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP);
+Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS);
 render();
 // 滑鼠滾輪停在已選取的數字欄位上會偷偷改數字（例如輪數 1 變 10）→ 先取消選取
 document.addEventListener("wheel", e => { const el = document.activeElement; if (el && el.type === "number" && e.target === el) el.blur(); }, { passive: true });

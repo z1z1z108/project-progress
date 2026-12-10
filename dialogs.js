@@ -2,7 +2,7 @@
 // 不用瀏覽器原生的 confirm／prompt／alert：有些瀏覽器環境（例如內嵌瀏覽器）會直接擋掉，
 // 使用者按了按鈕卻什麼都沒發生。對話框掛在 body 上，不受 render() 重畫影響。
 
-function openAppDialog({ message, input, defaultValue = "", okLabel = "確定", cancelLabel = "取消", danger = false, onOk }) {
+function openAppDialog({ message, input, defaultValue = "", okLabel = "確定", cancelLabel = "取消", danger = false, onOk, onCancel }) {
   const previousFocus = document.activeElement;
   const overlay = document.createElement("div");
   overlay.className = "app-dialog fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40";
@@ -34,7 +34,7 @@ function openAppDialog({ message, input, defaultValue = "", okLabel = "確定", 
     overlay.remove();
     if (previousFocus && document.contains(previousFocus)) previousFocus.focus();
   };
-  const cancel = () => close();
+  const cancel = () => { close(); if (onCancel) onCancel(); };
   const ok = () => { const value = field ? field.value : undefined; close(); if (onOk) onOk(value); };
   if (cancelLabel) {
     const cancelBtn = document.createElement("button");
