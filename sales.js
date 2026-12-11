@@ -221,7 +221,10 @@ function renderSalesProject() {
   const p = currentProject();
   const list = modelRows(p).map(m => [p, m]);
   return `
-  ${p.description ? `<p class="text-sm text-slate-500 mb-4">${esc(p.description)}</p>` : ""}
+  <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
+    <p class="text-sm text-slate-500">${esc(p.description || "")}</p>
+    <button data-action="export-csv" class="border rounded-lg px-3 py-1.5 text-sm bg-white hover:bg-slate-100 shrink-0">⬇ 匯出 CSV</button>
+  </div>
   ${salesStatCards(list)}
   ${salesProjectSection(p, false)}`;
 }
@@ -500,4 +503,4 @@ const SALES_ACTIONS_MAP = {
   "sales-open": el => navigateTo({ page: "item", projectId: el.dataset.project, itemId: el.dataset.id }),
 };
 // 業務帳號允許的動作：只有瀏覽，沒有任何修改
-const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel"]);
+const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel", "export-csv"]);
