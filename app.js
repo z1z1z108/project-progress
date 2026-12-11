@@ -881,8 +881,9 @@ function renderItemDetail() {
         <div class="text-xs text-slate-500 mt-2">樣品數量 ${esc(info.qty)} pcs ｜ 預計交期 ${esc(info.due) || "—"}${itemNextStep(p, it) ? ` ｜ 下一步：${esc(itemNextStep(p, it))}` : ""}</div>
       </div>
       <div class="flex gap-2">
-        ${escRow ? `<button data-action="open-item" data-id="${info.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⚙ 查看馬達進度</button>`
+        ${escRow ? `<button data-action="open-item" data-id="${info.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⚙ 查看${esc(rowLabel(p, info))}進度</button>`
           : escChild ? `<button data-action="open-item" data-id="${escChild.id}" class="border border-violet-200 text-violet-700 rounded-lg px-3 py-1.5 text-sm hover:bg-violet-50">🔌 查看 PCB 進度</button>` : ""}
+        <button data-action="export-item-csv" data-id="${it.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⬇ 匯出 CSV</button>
         <button data-action="edit-item" data-id="${it.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">✏ ${escRow ? "編輯 PCB" : "編輯型號"}</button>
         ${escRow ? "" : `<button data-action="delete-item" data-id="${it.id}" class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除</button>`}
       </div>
@@ -1552,6 +1553,34 @@ function exportProjectCSV(p) {
   downloadFile(`${p.name}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
 }
 
+// 單一型號的 CSV：上面是型號資料，下面每個步驟（含子步驟）一列：狀態、負責人、開始、結束、逾期天數；有 PCB 列一起匯出
+function exportItemCSV(p, it) {
+  const m = parentOf(p, it), rows = [m, escRowOf(p, m)].filter(Boolean);
+  const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const phase = s => PHASES.find(x => x.key === s.phase)?.label || "";
+  const days = (a, b) => a && b ? isoToDay(b) - isoToDay(a) + 1 : "";
+  const out = [
+    ["專案", p.name], ["型號", m.model], ["規格 / 對標產品", m.spec], ["配置需求", m.config], ["樣品數量 (pcs)", m.qty], ["預計交期", m.due],
+    ["目前送樣", `第${deliveryNo(m)}次`],
+    ...rows.map(r => [`${rowLabel(p, r)} 完成度`, `${pct(itemProgress(p, r))}（${itemStageLabel(p, r)}）`]),
+    ["詳細備註", m.note], ["匯出日期", todayISO()],
+    [],
+    ["部件", "步驟", "子步驟", "階段", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數"],
+  ];
+  rows.forEach(r => rowSteps(p, r).filter(s => rowHasStep(p, r, s)).forEach(s => {
+    const subs = stepSubs(r, s);
+    if (r.statuses[s.id] === "不適用" && !subs.length) return;
+    const { start, end } = stepSchedule(r, s.id), late = stepOverdueDays(r, s);
+    out.push([rowLabel(p, r), s.name, "", phase(s), r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || ""]);
+    subs.forEach(sub => {
+      const id = subKey(s, sub), sc = stepSchedule(r, id), l = stepOverdueDays(r, { id });
+      out.push([rowLabel(p, r), s.name, sub.name, phase(s), r.statuses[id] || "待處理", effectiveOwner(r, id), sc.start, sc.end, days(sc.start, sc.end), l || ""]);
+    });
+  }));
+  const csv = "\ufeff" + out.map(r => r.map(cell).join(",")).join("\r\n");
+  downloadFile(`${p.name}_${m.model}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
+}
+
 const ACTIONS = {
   nav: el => navigateTo({ page: el.dataset.page }),
   "toggle-nav-pin": () => setNavPinned(!navPinned),
@@ -1570,6 +1599,7 @@ const ACTIONS = {
     }, { danger: true, okLabel: "刪除" });
   },
   "export-csv": () => exportProjectCSV(currentProject()),
+  "export-item-csv": el => { const p = currentProject(); exportItemCSV(p, p.items.find(i => i.id === el.dataset.id)); },
   "add-item": () => itemForm(currentProject(), null),
   "edit-item": el => { const p = currentProject(); itemForm(p, p.items.find(i => i.id === el.dataset.id)); },
   "delete-item": el => {

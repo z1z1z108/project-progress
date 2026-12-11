@@ -242,6 +242,7 @@ function renderSalesItem() {
           <span class="text-2xl font-bold text-slate-800">${esc(m.model)}</span>
           <span class="text-xs px-2 py-0.5 rounded-full border text-slate-500">${esc(m.config || "")}</span>
           ${deliveryNo(m) > 1 ? `<span class="text-xs px-2 py-0.5 rounded-full bg-orange-100 text-orange-700">第 ${deliveryNo(m)} 次送樣</span>` : ""}
+          <button data-action="export-item-csv" data-id="${m.id}" class="border rounded-lg px-2.5 py-1 text-xs bg-white hover:bg-slate-100">⬇ 匯出 CSV</button>
         </div>
         <div class="text-sm text-slate-600 mt-1">${esc(m.spec) || ""}</div>
         <div class="flex flex-wrap items-center gap-2 mt-3">
@@ -260,7 +261,7 @@ function renderSalesItem() {
       <div class="flex-1">${progressBar(ratio, "h-3")}</div>
       <span class="text-lg font-bold text-slate-700">${Math.round(ratio * 100)}%</span>
     </div>
-    ${esc0 ? `<p class="text-xs text-slate-500 mt-1">馬達 ${Math.round(itemProgress(p, m) * 100)}%・PCB ${Math.round(itemProgress(p, esc0) * 100)}%（馬達與 PCB 一起交付）</p>` : ""}
+    ${esc0 ? `<p class="text-xs text-slate-500 mt-1">${esc(rowLabel(p, m))} ${Math.round(itemProgress(p, m) * 100)}%・PCB ${Math.round(itemProgress(p, esc0) * 100)}%（${esc(rowLabel(p, m))}與 PCB 一起交付）</p>` : ""}
     ${m.note ? `<p class="text-sm text-slate-600 mt-3 bg-slate-50 rounded-lg p-3"><span class="text-slate-400">備註：</span>${esc(m.note)}</p>` : ""}
   </div>
 
@@ -503,4 +504,4 @@ const SALES_ACTIONS_MAP = {
   "sales-open": el => navigateTo({ page: "item", projectId: el.dataset.project, itemId: el.dataset.id }),
 };
 // 業務帳號允許的動作：只有瀏覽，沒有任何修改
-const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel", "export-csv"]);
+const SALES_ALLOWED = new Set(["nav", "toggle-nav-pin", "back", "open-project", "open-item", "logout", "sales-filter", "sales-open", "sales-gantt", "drive-cancel", "export-csv", "export-item-csv"]);
