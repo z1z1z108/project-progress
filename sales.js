@@ -1,10 +1,10 @@
 // ---- 業務版畫面（唯讀，用業務看得懂的方式呈現） ----
-// 一個型號 = 馬達列＋ESC 列合在一起看；只顯示「目前狀態、各階段進度、預計時程、交付與客戶反饋」，不顯示工程細節
+// 一個型號 = 馬達列＋PCB 列合在一起看；只顯示「目前狀態、各階段進度、預計時程、交付與客戶反饋」，不顯示工程細節
 
 function salesRows(p, m) { return [m, escRowOf(p, m)].filter(Boolean); }
 function salesProgress(p, m) { const rows = salesRows(p, m); return rows.reduce((s, r) => s + itemProgress(p, r), 0) / rows.length; }
 
-// 這一次送樣的各階段狀態（馬達與 ESC 合併）
+// 這一次送樣的各階段狀態（馬達與 PCB 合併）
 // 第 1 次送樣看首次送樣步驟；第 2 次起只看這一次的「設計變更、樣品測試」，交付看有沒有這一次的交付記錄
 function salesPhases(p, m) {
   const dno = deliveryNo(m), rows = salesRows(p, m);
@@ -257,7 +257,7 @@ function renderSalesItem() {
       <div class="flex-1">${progressBar(ratio, "h-3")}</div>
       <span class="text-lg font-bold text-slate-700">${Math.round(ratio * 100)}%</span>
     </div>
-    ${esc0 ? `<p class="text-xs text-slate-500 mt-1">馬達 ${Math.round(itemProgress(p, m) * 100)}%・ESC ${Math.round(itemProgress(p, esc0) * 100)}%（馬達與 ESC 一起交付）</p>` : ""}
+    ${esc0 ? `<p class="text-xs text-slate-500 mt-1">馬達 ${Math.round(itemProgress(p, m) * 100)}%・PCB ${Math.round(itemProgress(p, esc0) * 100)}%（馬達與 PCB 一起交付）</p>` : ""}
     ${m.note ? `<p class="text-sm text-slate-600 mt-3 bg-slate-50 rounded-lg p-3"><span class="text-slate-400">備註：</span>${esc(m.note)}</p>` : ""}
   </div>
 
@@ -372,13 +372,13 @@ function renderSalesHelp() {
 }
 
 // ---- 業務版甘特圖（唯讀） ----
-// 「階段」：每次送樣的設計、製作、測試、交付各一條（馬達＋ESC 合併）；「詳細步驟」：工程排定的每個步驟
+// 「階段」：每次送樣的設計、製作、測試、交付各一條（馬達＋PCB 合併）；「詳細步驟」：工程排定的每個步驟
 function salesGanttRows(p, m, mode) {
   const rows = salesRows(p, m), dno = deliveryNo(m), out = [];
   const roll = sts => sts.every(x => x === "已完成") ? "已完成" : sts.some(x => x === "進行中" || x === "已完成") ? "進行中" : "待處理";
   if (mode === "detail") {
     rows.forEach(r => {
-      const tag = isEscRow(r) ? "ESC・" : (rows.length > 1 ? "馬達・" : "");
+      const tag = isEscRow(r) ? "PCB・" : (rows.length > 1 ? "馬達・" : "");
       rowSteps(p, r).filter(s => r.statuses[s.id] !== "不適用").forEach(s => {
         const sc = stepSchedule(r, s.id);
         out.push({ key: `${r.id}|${s.id}`, label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });

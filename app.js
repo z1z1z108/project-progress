@@ -29,14 +29,14 @@ function todayISO() {
 function currentProject() { return db.projects.find(p => p.id === view.projectId); }
 function currentItem() { return currentProject()?.items.find(i => i.id === view.itemId); }
 
-// ---- 馬達列 / ESC 列 ----
+// ---- 馬達列 / PCB 列 ----
 function isEscRow(it) { return it.part === "esc"; }
 function modelRows(p) { return p.items.filter(it => !isEscRow(it)); }          // 每個型號一筆（馬達列）
 function escRowOf(p, it) { return p.items.find(x => isEscRow(x) && x.parentId === it.id); }
 function parentOf(p, it) { return isEscRow(it) ? p.items.find(x => x.id === it.parentId) || it : it; }
 // 型號共用資料（規格、配置、數量、交期）記在馬達列
 function itemInfo(p, it) { return parentOf(p, it); }
-function itemName(it) { return isEscRow(it) ? `${it.model} ESC` : it.model; }
+function itemName(it) { return isEscRow(it) ? `${it.model} PCB` : it.model; }
 // ---- 再次送樣步驟（第 2 次送樣起）----
 // 每一列的步驟 = 首次送樣步驟 p.steps ＋ 第 2 次起每次送樣的「設計變更、樣品測試…」（範本 p.repeatSteps × 該次輪數）
 const CN_NUM = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
@@ -61,9 +61,9 @@ function groupColumns(p, rows, no) {
   return out;
 }
 function rowHasStep(p, it, s) { return !s.repeat || (s.repeat.k <= deliveryNo(parentOf(p, it)) && s.repeat.j <= repeatCount(it, s.repeat.k)); }
-// 「設計變更」類的範本步驟（階段＝設計規劃）：馬達或 ESC 這次不用改時設為不適用，樣品測試照做
+// 「設計變更」類的範本步驟（階段＝設計規劃）：馬達或 PCB 這次不用改時設為不適用，樣品測試照做
 function isChangeTpl(t) { return t.phase === "design"; }
-// 調整第 k 次送樣的輪數；馬達與 ESC 一起送樣，所以 ESC 列的輪數一律跟著馬達列
+// 調整第 k 次送樣的輪數；馬達與 PCB 一起送樣，所以 PCB 列的輪數一律跟著馬達列
 function setRepeatCount(p, it, k, n) {
   const motor = parentOf(p, it);
   [motor, escRowOf(p, motor)].filter(Boolean).forEach(row => {
@@ -84,28 +84,46 @@ function changeRepeatCount(p, it, k, n) {
   const rows = [parentOf(p, it), escRowOf(p, parentOf(p, it))].filter(Boolean);
   for (let j = n + 1; j <= repeatCount(it, k); j++) if (rows.some(row => p.repeatSteps.some(t => ["進行中", "已完成"].includes(row.statuses[repeatStepId(k, j, t.id)])))) lost.push(j);
   const run = () => { setRepeatCount(p, it, k, n); commit(); };
-  if (lost.length) appConfirm(`型號 ${it.model} 第 ${k} 次送樣的第 ${lost.join("、")} 輪已有進度，確定改成 ${n} 輪？\n被移除那幾輪的狀態和排程日期會清除（馬達與 ESC 一起）。`, run, { danger: true, okLabel: "確定修改" });
+  if (lost.length) appConfirm(`型號 ${it.model} 第 ${k} 次送樣的第 ${lost.join("、")} 輪已有進度，確定改成 ${n} 輪？\n被移除那幾輪的狀態和排程日期會清除（馬達與 PCB 一起）。`, run, { danger: true, okLabel: "確定修改" });
   else run();
 }
-// 馬達與 ESC 一起交付：交付階段的步驟（狀態、日期）兩列同步
+// 馬達與 PCB 一起交付：交付階段的步驟（狀態、日期）兩列同步
 function partnerRow(p, it) { return isEscRow(it) ? p.items.find(x => x.id === it.parentId) : escRowOf(p, it); }
 function isDeliverStep(p, it, stepId) { const s = rowSteps(p, it).find(x => x.id === stepId); return !!s && s.phase === "deliver"; }
 function stepList(p, key) { return key === "repeat" ? p.repeatSteps : p.steps; }
 function rowHasProgress(it) { return Object.values(it.statuses).some(v => v === "進行中" || v === "已完成"); }
-// 步驟的「適用部件」改變後（ESC 勾選、階段改成交付…），把受影響的格子改成不適用 / 待處理
+// 步驟的「適用部件」改變後（PCB 勾選、階段改成交付…），把受影響的格子改成不適用 / 待處理
 function reapplyStep(p, s, before) {
   p.items.forEach(it => {
-    const part = isEscRow(it) ? "esc" : "motor";
-    const now = stepAppliesToPart(s, part);
-    if (before[part] !== now) it.statuses[s.id] = now ? "待處理" : "不適用";
+    const now = stepAppliesToRow(p, it, s);
+    if (before[it.id] !== now) it.statuses[s.id] = now ? "待處理" : "不適用";
   });
 }
-function stepPartsSnapshot(s) { return { motor: stepAppliesToPart(s, "motor"), esc: stepAppliesToPart(s, "esc") }; }
-// 依配置建立或移除 ESC 列（馬達列的 ESC 步驟一律不適用）
-function syncEscRow(p, it) {
-  p.steps.filter(s => s.esc).forEach(s => { it.statuses[s.id] = "不適用"; });
+// 這一列要不要做這個步驟：PCB 列看 PCB 步驟＋測試＋交付；主列看型號勾了哪些項目
+function stepAppliesToRow(p, it, s) {
+  if (isEscRow(it)) return stepAppliesToPart(s, "esc");
+  const mod = stepModule(s);
+  if (!mod) return true;
+  if (!configList(it.config).includes(mod)) return false;
+  return mod !== "PCB" || !needsPcbRow(p, it.config);
+}
+function rowSnapshot(p, it) { return Object.fromEntries(p.steps.map(s => [s.id, stepAppliesToRow(p, it, s)])); }
+function stepRowsSnapshot(p, s) { return Object.fromEntries(p.items.map(it => [it.id, stepAppliesToRow(p, it, s)])); }
+// 主列的名稱：勾了哪些項目（PCB 另外一列時不算）
+function rowLabel(p, it) {
+  if (isEscRow(it)) return "PCB";
+  const l = configList(it.config).filter(m => m !== "PCB" || !needsPcbRow(p, it.config));
+  return l.join("＋") || "主體";
+}
+// 依配置建立或移除 PCB 列，並把主列適用的步驟改成待處理、不適用的改成不適用
+// before = 改配置前每個步驟適不適用（新型號不用給，全部重新設定）
+function syncEscRow(p, it, before) {
+  p.steps.forEach(s => {
+    const now = stepAppliesToRow(p, it, s);
+    if (!before || before[s.id] !== now) it.statuses[s.id] = now && !(s.cycle && s.cycle.round >= 2) ? "待處理" : "不適用";
+  });
   const child = escRowOf(p, it);
-  if (it.config.includes("ESC")) {
+  if (needsPcbRow(p, it.config)) {
     if (!child) p.items.splice(p.items.indexOf(it) + 1, 0, newEscRow(it, defaultStatuses(p.steps, "esc")));
     else child.model = it.model;
   } else if (child) p.items = p.items.filter(x => x !== child);
@@ -147,7 +165,7 @@ function stepSchedule(item, stepId) { return (item.schedule || {})[stepId] || {}
 // 子步驟的狀態與日期存在 it.statuses / it.schedule["步驟id~子步驟id"]；
 // 有子步驟的步驟，狀態與日期由子步驟彙總（全部完成＝已完成、有開始＝進行中、全部不適用＝不適用）
 function subKey(s, sub) { return `${s.id}~${sub.id}`; }
-function stepSubs(it, s) { return s.subs && s.subs.length && !s.repeat && stepAppliesToPart(s, isEscRow(it) ? "esc" : "motor") ? s.subs : []; }
+function stepSubs(it, s) { return s.subs && s.subs.length && !s.repeat && (stepAppliesToPart(s, isEscRow(it) ? "esc" : "motor") || (s.esc && !isEscRow(it) && it.statuses[s.id] !== "不適用")) ? s.subs : []; }
 function rollupStatus(vals) {
   const app = vals.filter(v => v !== "不適用");
   if (!app.length) return "不適用";
@@ -223,7 +241,7 @@ function itemOverdueSteps(p, it) {
     return list.map(x => ({ s: x, days: stepOverdueDays(it, x), end: stepSchedule(it, x.id).end }));
   }).filter(r => r.days > 0);
 }
-// 預計交期已過但還沒全部完成（ESC 列看馬達的交期）
+// 預計交期已過但還沒全部完成（PCB 列看馬達的交期）
 function itemDueOverdueDays(p, it) {
   const iso = parseDueDate(itemInfo(p, it).due);
   if (!iso || itemProgress(p, it) >= 1) return 0;
@@ -457,7 +475,7 @@ function renderProject() {
       <div class="mt-2">${progressBar(projectProgress(p))}</div>
     </div>
   </div>
-  <p class="text-xs text-slate-500 mb-3 ${phoneGantt() ? "hidden" : ""}">階段統計以「列」計算：馬達與 ESC 各算一項${escCount ? `（含 ESC 的型號 ${escCount} 款）` : ""}；全案平均完成度 = 所有列完成度的平均。</p>
+  <p class="text-xs text-slate-500 mb-3 ${phoneGantt() ? "hidden" : ""}">階段統計以「列」計算：馬達與 PCB 各算一項${escCount ? `（含 PCB 的型號 ${escCount} 款）` : ""}；全案平均完成度 = 所有列完成度的平均。</p>
   <div class="flex gap-1 border-b mb-4">
     ${tabs.map(([k, label]) => `<button data-action="tab" data-tab="${k}" class="px-4 py-2 text-sm -mb-px border-b-2 ${view.tab === k ? "border-slate-800 font-semibold text-slate-800" : "border-transparent text-slate-500 hover:text-slate-700"}">${label}</button>`).join("")}
   </div>
@@ -467,7 +485,7 @@ function renderProject() {
 function renderOverdue(p) {
   const list = [];
   p.items.forEach(it => {
-    const name = `${it.model}${isEscRow(it) ? " ESC" : ""}`;
+    const name = `${it.model}${isEscRow(it) ? " PCB" : ""}`;
     itemOverdueSteps(p, it).forEach(r => list.push({ it, name, what: r.s.name, owner: effectiveOwner(it, r.s.id), end: r.end, days: r.days }));
     if (!isEscRow(it)) { const d = itemDueOverdueDays(p, it); if (d) list.push({ it, name, what: "預計交期", end: parseDueDate(itemInfo(p, it).due), days: d, due: true }); }
   });
@@ -495,7 +513,7 @@ function renderItems(p) {
   return `
   ${renderOverdue(p)}
   <div class="flex justify-between items-center gap-3 mb-3">
-    <p class="text-xs text-slate-500">${phoneGantt() ? "點型號展開，可以直接改步驟狀態。" : `直接點表格中的狀態即可修改；點型號可查看明細與甘特圖。有 ESC 的型號分成馬達、ESC 兩列，各自追蹤測試驗證；第 2 次以上送樣的型號另外列成一組表格。完成度 = 已完成 ÷ 適用步驟（「不適用」不計）。`}</p>
+    <p class="text-xs text-slate-500">${phoneGantt() ? "點型號展開，可以直接改步驟狀態。" : `直接點表格中的狀態即可修改；點型號可查看明細與甘特圖。有 PCB 的型號分成馬達、PCB 兩列，各自追蹤測試驗證；第 2 次以上送樣的型號另外列成一組表格。完成度 = 已完成 ÷ 適用步驟（「不適用」不計）。`}</p>
     <div class="flex gap-2 shrink-0">
       <button data-action="add-item" class="bg-slate-800 text-white rounded-lg px-3 py-1.5 text-sm hover:bg-slate-700">➕ 新增型號</button>
     </div>
@@ -507,7 +525,7 @@ function renderItems(p) {
     <span class="text-xs font-normal text-slate-400">${g.rows.filter(it => !isEscRow(it)).length} 款</span></h3>` : ""}
   ${itemsTable(p, g.rows, g.no)}`).join("") : itemsTable(p, [], 1)}`;
 }
-// 依「目前第幾次送樣」分組；ESC 列跟著自己的馬達列
+// 依「目前第幾次送樣」分組；PCB 列跟著自己的馬達列
 function deliveryGroups(p) {
   const map = new Map();
   p.items.forEach(it => {
@@ -551,10 +569,10 @@ function itemsTable(p, rows, key) {
           return `
           <tr class="${escRow ? "border-b bg-violet-50/40 hover:bg-violet-50" : `hover:bg-slate-50 ${escRowOf(p, it) ? "border-b border-dashed" : "border-b"}`}">
             <td class="px-2 py-2 font-bold text-center sticky-col ${escRow ? "bg-violet-50" : "bg-white"}">${escRow
-              ? `<button data-action="open-item" data-id="${it.id}" class="text-violet-700 hover:underline text-xs whitespace-nowrap" title="查看 ESC 明細與甘特圖"><span class="text-slate-400">↳</span> ${esc(it.model)} ESC</button>`
+              ? `<button data-action="open-item" data-id="${it.id}" class="text-violet-700 hover:underline text-xs whitespace-nowrap" title="查看 PCB 明細與甘特圖"><span class="text-slate-400">↳</span> ${esc(it.model)} PCB</button>`
               : `<button data-action="open-item" data-id="${it.id}" class="text-blue-700 hover:underline" title="查看明細與甘特圖">${esc(it.model)}</button>`}${itemOverdueSteps(p, it).length
               ? `<div class="mt-0.5"><span class="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-rose-100 text-rose-700 whitespace-nowrap" title="${esc(itemOverdueSteps(p, it).map(r => `${r.s.name}（逾期 ${r.days} 天）`).join("、"))}">⚠ ${itemOverdueSteps(p, it).length} 項逾期</span></div>` : ""}</td>
-            <td class="px-2 py-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-xs ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${escRow ? "ESC" : "馬達"}</span></td>
+            <td class="px-2 py-2 text-center whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-xs ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${esc(rowLabel(p, it))}</span></td>
             <td class="px-2 py-2 text-right ${escRow ? "text-slate-400" : ""}">${esc(info.qty)}</td>
             <td class="px-2 py-2 text-center whitespace-nowrap ${escRow ? "text-slate-400" : itemDueOverdueDays(p, it) ? "text-rose-600 font-semibold" : ""}">${esc(info.due)}${!escRow && itemDueOverdueDays(p, it) ? `<div class="text-[10px]">逾期 ${itemDueOverdueDays(p, it)} 天</div>` : ""}</td>
             ${steps.map(s => {
@@ -590,7 +608,7 @@ function itemsTable(p, rows, key) {
       <tfoot class="bg-slate-100 text-xs font-semibold">
         <tr>
           <td class="px-2 py-2 text-center sticky-col bg-slate-100">合計</td>
-          <td class="px-2 py-2 text-center whitespace-nowrap">共 ${models.length} 款（${rows.filter(isEscRow).length} 款含 ESC）</td>
+          <td class="px-2 py-2 text-center whitespace-nowrap">共 ${models.length} 款（${rows.filter(isEscRow).length} 款含 PCB）</td>
           <td class="px-2 py-2 text-right">${models.reduce((n, it) => n + (Number(it.qty) || 0), 0)}</td>
           <td></td>
           ${totals.map(t => `<td class="px-1 py-2 text-center whitespace-nowrap text-slate-600">${t}</td>`).join("")}
@@ -679,7 +697,7 @@ function cleanupRounds(p) {
 function renderSteps(p) {
   return `
   <div class="max-w-3xl space-y-4">
-    <p class="text-xs text-slate-500">步驟就是進度主表的欄位。「首次送樣步驟」是每個型號第 1 次送樣要跑的流程；客戶反饋後再次送樣時，會在後面接上「再次送樣步驟」（預設：設計變更、樣品測試），每次送樣可以跑幾輪在型號頁調整。「階段」決定每一款目前算在哪個階段；勾選「ESC 步驟」的欄位只套用在 ESC 列。</p>
+    <p class="text-xs text-slate-500">步驟就是進度主表的欄位。「首次送樣步驟」是每個型號第 1 次送樣要跑的流程；客戶反饋後再次送樣時，會在後面接上「再次送樣步驟」（預設：設計變更、樣品測試），每次送樣可以跑幾輪在型號頁調整。「階段」決定每一款目前算在哪個階段；「所屬項目」決定哪些型號要做這個步驟：選「共用」每個型號都做，選某個項目則只有配置勾了該項目的型號要做（PCB 步驟在有 PCB 列的型號由 PCB 列做）。</p>
     ${renderStepList(p, "first")}
     ${renderStepList(p, "repeat")}
     <p class="text-xs text-slate-400">首次送樣的測試輪次 = 一組「設計變更N」＋「TN樣品測試」；每個型號的測試驗證次數請到型號頁調整。</p>
@@ -697,7 +715,7 @@ function renderStepList(p, key) {
     </div>
     ${repeat ? `<p class="text-xs text-slate-500 mb-3">每次再次送樣會接在首次送樣步驟後面，欄位名稱會標上第幾次，例如「二次・設計變更」「二次・樣品測試」；同一次送樣跑第 2 輪時會變成「二次・設計變更2」。</p>` : ""}
     <table class="text-sm w-full">
-      <thead class="text-xs text-slate-500 border-b"><tr><th class="text-left py-2">順序</th><th class="text-left">步驟名稱</th><th class="text-left">階段</th><th class="text-center">${repeat ? "" : "ESC 步驟"}</th><th></th></tr></thead>
+      <thead class="text-xs text-slate-500 border-b"><tr><th class="text-left py-2">順序</th><th class="text-left">步驟名稱</th><th class="text-left">階段</th><th class="text-left">${repeat ? "" : "所屬項目"}</th><th></th></tr></thead>
       <tbody>
         ${steps.map((s, i) => `
           <tr class="border-b">
@@ -712,7 +730,7 @@ function renderStepList(p, key) {
                 <button data-action="add-sub" data-step="${s.id}" class="text-xs text-slate-400 hover:text-blue-600 px-1">＋子步驟</button>
               </div>`}</td>
             <td class="py-2"><select data-change="step-phase" data-set="${key}" data-id="${s.id}" class="border rounded px-2 py-1 text-xs">${PHASES.map(ph => `<option value="${ph.key}" ${ph.key === s.phase ? "selected" : ""}>${ph.label}</option>`).join("")}</select></td>
-            <td class="py-2 text-center">${repeat ? "" : `<input type="checkbox" data-change="step-esc" data-set="${key}" data-id="${s.id}" ${s.esc ? "checked" : ""}>`}</td>
+            <td class="py-2">${repeat ? "" : `<select data-change="step-module" data-set="${key}" data-id="${s.id}" class="border rounded px-2 py-1 text-xs">${[["", "共用"], ...CONFIG_OPTIONS.map(o => [o, o])].map(([val, label]) => `<option value="${val}" ${stepModule(s) === val ? "selected" : ""}>${label}</option>`).join("")}</select>`}</td>
             <td class="py-2 text-right whitespace-nowrap">
               <button data-action="move-step" data-set="${key}" data-id="${s.id}" data-dir="-1" class="text-slate-400 hover:text-slate-700 px-1 ${i === 0 ? "invisible" : ""}">▲</button>
               <button data-action="move-step" data-set="${key}" data-id="${s.id}" data-dir="1" class="text-slate-400 hover:text-slate-700 px-1 ${i === steps.length - 1 ? "invisible" : ""}">▼</button>
@@ -854,7 +872,7 @@ function renderItemDetail() {
       <div>
         <div class="flex flex-wrap items-center gap-2">
           <span class="text-2xl font-bold text-slate-800">${esc(it.model)}</span>
-          <span class="px-2 py-0.5 rounded-full text-xs ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${escRow ? "ESC" : "馬達"}</span>
+          <span class="px-2 py-0.5 rounded-full text-xs ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${esc(rowLabel(p, it))}</span>
           <span class="px-2 py-0.5 rounded-full text-xs bg-slate-50 text-slate-500 border">${esc(info.config)}</span>
           <span class="px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700">第 ${deliveryNo(info)} 次送樣</span>
           <span class="px-2 py-0.5 rounded-full text-xs ${PHASE_CLASS[itemPhase(p, it)]}">${esc(itemStageLabel(p, it))}</span>
@@ -864,8 +882,8 @@ function renderItemDetail() {
       </div>
       <div class="flex gap-2">
         ${escRow ? `<button data-action="open-item" data-id="${info.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">⚙ 查看馬達進度</button>`
-          : escChild ? `<button data-action="open-item" data-id="${escChild.id}" class="border border-violet-200 text-violet-700 rounded-lg px-3 py-1.5 text-sm hover:bg-violet-50">🔌 查看 ESC 進度</button>` : ""}
-        <button data-action="edit-item" data-id="${it.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">✏ ${escRow ? "編輯 ESC" : "編輯型號"}</button>
+          : escChild ? `<button data-action="open-item" data-id="${escChild.id}" class="border border-violet-200 text-violet-700 rounded-lg px-3 py-1.5 text-sm hover:bg-violet-50">🔌 查看 PCB 進度</button>` : ""}
+        <button data-action="edit-item" data-id="${it.id}" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">✏ ${escRow ? "編輯 PCB" : "編輯型號"}</button>
         ${escRow ? "" : `<button data-action="delete-item" data-id="${it.id}" class="border border-rose-200 text-rose-600 rounded-lg px-3 py-1.5 text-sm hover:bg-rose-50">🗑 刪除</button>`}
       </div>
     </div>
@@ -876,7 +894,7 @@ function renderItemDetail() {
     ${it.note ? `<p class="text-sm text-slate-600 mt-3 bg-slate-50 rounded-lg p-3">${esc(it.note)}</p>` : ""}
     <div class="flex flex-wrap items-center gap-3 mt-4 pt-4 border-t">
       ${dno > 1 ? `
-      <span class="text-sm text-slate-600">🔁 第 ${dno} 次送樣${escRow ? "（ESC，輪數跟馬達一起）" : escChild ? "（馬達＋ESC 一起）" : ""}：設計變更＋樣品測試</span>
+      <span class="text-sm text-slate-600">🔁 第 ${dno} 次送樣${escRow ? "（PCB，輪數跟馬達一起）" : escChild ? "（馬達＋PCB 一起）" : ""}：設計變更＋樣品測試</span>
       ${escRow ? `<span class="px-3 py-1 text-sm font-bold text-slate-800 border rounded-lg">${repeatCount(it, dno)} 次</span>` : `
       <div class="flex items-center border rounded-lg overflow-hidden">
         <button data-action="item-remove-round" class="px-3 py-1 text-sm hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-white" ${repeatCount(it, dno) <= 1 ? "disabled" : ""} title="減少一輪">－</button>
@@ -885,7 +903,7 @@ function renderItemDetail() {
       </div>`}
       <span class="text-xs text-slate-500">${repeatColumns(p, dno, repeatCount(it, dno)).map(s => `${esc(s.name)}${it.statuses[s.id] === "不適用" ? "（不用）" : ""}`).join(" → ") || "這一次不用做"}</span>
       <span class="text-xs text-slate-400">｜首次送樣測試 ${itemTestCount(p, it)} 次</span>` : `
-      <span class="text-sm text-slate-600">🧪 ${escRow ? "ESC " : ""}測試驗證次數</span>
+      <span class="text-sm text-slate-600">🧪 ${escRow ? "PCB " : ""}測試驗證次數</span>
       <div class="flex items-center border rounded-lg overflow-hidden">
         <button data-action="item-remove-round" class="px-3 py-1 text-sm hover:bg-slate-100 disabled:text-slate-300 disabled:hover:bg-white" ${itemTestCount(p, it) <= 1 ? "disabled" : ""} title="減少一次（移除最後一輪設計變更＋樣品測試）">－</button>
         <button data-action="item-set-rounds" class="px-3 py-1 text-sm font-bold text-slate-800 border-x min-w-[3rem] text-center hover:bg-slate-100" title="點一下直接輸入次數">${itemTestCount(p, it)} 次</button>
@@ -975,7 +993,7 @@ function renderDeliveries(p, it) {
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <div>
         <h3 class="font-semibold text-slate-800">📦 交付與客戶反饋 <span class="ml-1 px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700 font-medium">目前：第 ${no} 次送樣</span></h3>
-        <p class="text-xs text-slate-500 mt-0.5">交付後記錄客戶反饋；客戶要求修改時按「開始第 ${no + 1} 次送樣」，會在原本步驟後面接上「${deliveryShort(no + 1)}・設計變更、${deliveryShort(no + 1)}・樣品測試」（馬達與 ESC 各自一組，甘特圖都會顯示）。</p>
+        <p class="text-xs text-slate-500 mt-0.5">交付後記錄客戶反饋；客戶要求修改時按「開始第 ${no + 1} 次送樣」，會在原本步驟後面接上「${deliveryShort(no + 1)}・設計變更、${deliveryShort(no + 1)}・樣品測試」（馬達與 PCB 各自一組，甘特圖都會顯示）。</p>
       </div>
       <div class="flex gap-2">
         <button data-action="add-delivery" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">＋ 記錄交付／反饋</button>
@@ -1001,7 +1019,7 @@ function renderDeliveries(p, it) {
           ${d.content ? `<div class="text-sm text-slate-700 mt-2"><span class="text-xs text-slate-400">交付內容：</span>${esc(d.content)}</div>` : ""}
           ${d.feedback ? `<div class="text-sm text-slate-700 mt-1 whitespace-pre-line"><span class="text-xs text-slate-400">客戶反饋：</span>${esc(d.feedback)}</div>` : ""}
           ${d.requests ? `<div class="text-sm text-rose-700 mt-1 whitespace-pre-line"><span class="text-xs text-slate-400">要求修改：</span>${esc(d.requests)}</div>` : ""}
-          ${d.history ? `<div class="text-xs text-slate-500 mt-2 pt-2 border-t">📋 當時進度（馬達）：${snapshotSummary(d.history.motor)}${d.history.esc ? `；ESC：${snapshotSummary(d.history.esc)}` : ""}</div>` : ""}
+          ${d.history ? `<div class="text-xs text-slate-500 mt-2 pt-2 border-t">📋 當時進度（馬達）：${snapshotSummary(d.history.motor)}${d.history.esc ? `；PCB：${snapshotSummary(d.history.esc)}` : ""}</div>` : ""}
         </div>
       </li>`).join("")}</ol>` : `<p class="text-sm text-slate-400 py-4 text-center">尚無交付記錄。樣品交付後按「記錄交付／反饋」。</p>`}
   </div>`;
@@ -1035,7 +1053,7 @@ function deliveryForm(p, it, d) {
     },
   });
 }
-// 刪除最新一次送樣（第 k 次）：馬達與 ESC 的第 k 次步驟、狀態、日期、輪數與第 k 次交付記錄一起刪除，回到第 k-1 次
+// 刪除最新一次送樣（第 k 次）：馬達與 PCB 的第 k 次步驟、狀態、日期、輪數與第 k 次交付記錄一起刪除，回到第 k-1 次
 function cancelDelivery(p, it) {
   const k = deliveryNo(it);
   if (k <= 1) return;
@@ -1045,7 +1063,7 @@ function cancelDelivery(p, it) {
   const rec = deliveryOf(it, k);
   const perf = (it.perfRecords || []).filter(r => r.delivery === k).length;
   appConfirm(`確定刪除型號 ${it.model} 的第 ${k} 次送樣？\n` +
-    `• 第 ${k} 次的 ${repeatCount(it, k)} 輪「${p.repeatSteps.map(t => t.name).join("＋")}」${rows.length > 1 ? "（馬達與 ESC）" : ""}全部刪除${done ? `，其中 ${done} 個步驟已有進度` : ""}\n` +
+    `• 第 ${k} 次的 ${repeatCount(it, k)} 輪「${p.repeatSteps.map(t => t.name).join("＋")}」${rows.length > 1 ? "（馬達與 PCB）" : ""}全部刪除${done ? `，其中 ${done} 個步驟已有進度` : ""}\n` +
     `${rec ? `• 第 ${k} 次交付記錄一併刪除\n` : ""}` +
     `${perf ? `• ${perf} 筆測試記錄標為第 ${k} 次送樣，會保留但改成不指定送樣次數\n` : ""}` +
     `刪除後回到第 ${k - 1} 次送樣，無法復原。`, () => {
@@ -1075,9 +1093,9 @@ function nextDeliveryForm(p, it) {
     title: `開始第 ${k} 次送樣：型號 ${it.model}`,
     okLabel: `開始第 ${k} 次送樣`,
     fields: [
-      { key: "rounds", label: `這次要跑幾輪（每輪 = ${p.repeatSteps.map(t => t.name).join("＋")}${esc0 ? "；馬達與 ESC 一起" : ""}）`, type: "number", value: 1 },
+      { key: "rounds", label: `這次要跑幾輪（每輪 = ${p.repeatSteps.map(t => t.name).join("＋")}${esc0 ? "；馬達與 PCB 一起" : ""}）`, type: "number", value: 1 },
       { key: "change", label: `這次需要設計變更的部件（沒勾的不做「${p.repeatSteps.filter(isChangeTpl).map(t => t.name).join("、") || "設計變更"}」，樣品測試照做）`, type: "checkboxes", full: true,
-        options: [["motor", "馬達"], ...(esc0 ? [["esc", "ESC"]] : [])], value: ["motor"] },
+        options: [["motor", "馬達"], ...(esc0 ? [["esc", "PCB"]] : [])], value: ["motor"] },
       { key: "info", label: `會在原本步驟後面新增：${names}…${d.requests ? `｜客戶要求：${d.requests.replace(/\s+/g, " ")}` : ""}`, type: "hidden-note", full: true },
     ],
     onSave: this_onSave,
@@ -1091,7 +1109,7 @@ function nextDeliveryForm(p, it) {
       }
       d.history = { motor: snapshotRow(p, it), esc: esc0 ? snapshotRow(p, esc0) : null };
       it.deliveryNo = k;
-      setRepeatCount(p, it, k, n);   // 馬達與 ESC 一起
+      setRepeatCount(p, it, k, n);   // 馬達與 PCB 一起
       [["motor", it], ["esc", esc0]].forEach(([key, row]) => {
         if (!row || v.change.includes(key)) return;
         for (let j = 1; j <= n; j++) p.repeatSteps.filter(isChangeTpl).forEach(t => { row.statuses[repeatStepId(k, j, t.id)] = "不適用"; });
@@ -1324,13 +1342,13 @@ function renderHelp() {
   return `
   <div class="bg-white rounded-xl shadow-sm p-6 max-w-3xl text-sm text-slate-700 space-y-4">
     <section><h3 class="font-semibold mb-1">0. 登入與權限</h3><ul>${cloudMode() ? `${li("用 Google 帳號登入。專案負責人可以修改自己負責的專案，其他專案只能查看。")}${li("修改會自動存到 Google Drive，上方會顯示「已儲存」；網頁開著時每 30 秒檢查一次別人的更新。")}${li("Google 登入 1 小時後會過期，上方出現提示時按「重新登入」就會繼續存檔，沒存到的修改不會消失。")}${li("系統管理員（雲端檔案的擁有者）在左側「👥 專案負責人」指定負責人，也只有管理員能新增和刪除專案。")}` : `${li("打開程式會看到兩個按鈕：「一般登入」不用密碼，只能查看，看到的是簡化過的業務版畫面（目前狀態、產品規格、甘特圖、測試結果、送樣與客戶反饋）；「管理員登入」要輸入密碼（預設 123456），可以修改所有資料。")}${li("到左側「🔐 登入設定」修改管理員密碼。")}${li("登入狀態在關掉瀏覽器後自動登出；共用電腦時用完請按左下角「登出」。")}${li("密碼存在這台電腦的瀏覽器裡（備份檔會一起帶出），用來區分誰能修改，不是嚴格的資安保護。")}`}</ul></section>
-    <section><h3 class="font-semibold mb-1">1. 建立專案</h3><ul>${li("左側或總覽頁按「新增專案」，輸入名稱並選擇步驟範本（無刷馬達 13 步驟、一般專案或空白）。")}${li("之後可在專案頁「⚙ 步驟設定」新增、改名、刪除、調整順序。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("用手機看時，每個型號是一張卡片：色塊是每個步驟的狀態，點一下展開就能改。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置選「馬達 + ESC」時，表格會多一列 ESC：馬達列追蹤馬達步驟，ESC 列追蹤 ESC 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。")}${li("ESC 列的規格、數量、交期跟著馬達列；改回「僅馬達」會移除 ESC 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("用手機看時，甘特圖會縮放到螢幕寬度，不用左右捲動；點步驟可以展開修改日期、狀態和負責人，按「近期 5 週」只看前 1 週到後 4 週和逾期的步驟。")}${li("每個步驟和子步驟都可以選「負責人」，名單是所有專案填過的名字，沒有的話選「＋ 輸入新名字…」；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；ESC樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 ESC 的測試次數分開計算。")}${li("在進度主表點型號（或 ESC 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「二次・設計變更」「二次・樣品測試」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 ESC 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">1. 建立專案</h3><ul>${li("左側或總覽頁按「新增專案」，輸入名稱並勾選要做哪些項目（馬達、減速系統、PCB、機構設計，可自行組合，例如無人機＝馬達＋PCB、機器人關節＝馬達＋減速系統＋PCB），系統會把各項目的步驟接起來，最後加上 T0、設計變更、T1 與交付；也可以改選生產管理、一般專案或空白範本。")}${li("之後可在專案頁「⚙ 步驟設定」新增、改名、刪除、調整順序。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("用手機看時，每個型號是一張卡片：色塊是每個步驟的狀態，點一下展開就能改。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置需求可以複選（馬達、減速系統、PCB、機構設計），預設是建立專案時勾的項目；沒勾的項目，它的步驟會設為不適用。PCB 和其他項目一起勾時，表格會多一列 PCB：主列追蹤其他項目的步驟，PCB 列追蹤 PCB 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。每個步驟屬於哪個項目，可以在「⚙ 步驟設定」的「所屬項目」修改。")}${li("PCB 列的規格、數量、交期跟著馬達列；取消勾選 PCB 會移除 PCB 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("用手機看時，甘特圖會縮放到螢幕寬度，不用左右捲動；點步驟可以展開修改日期、狀態和負責人，按「近期 5 週」只看前 1 週到後 4 週和逾期的步驟。")}${li("每個步驟和子步驟都可以選「負責人」，名單是所有專案填過的名字，沒有的話選「＋ 輸入新名字…」；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；PCB樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 PCB 的測試次數分開計算。")}${li("在進度主表點型號（或 PCB 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「二次・設計變更」「二次・樣品測試」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 PCB 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 送樣測試記錄」按「新增測試記錄」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">5. 進度計算方式</h3><ul>${li("每款完成度 = 已完成步驟數 ÷ 適用步驟數（不適用不計入，進行中算未完成）。")}${li("全案平均完成度 = 各列（馬達列、ESC 列）完成度的平均。")}${li("目前階段 = 第一個尚未完成步驟所屬的階段（設計規劃 / 樣品製作 / 測試驗證 / 樣品交付）。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">5. 進度計算方式</h3><ul>${li("每款完成度 = 已完成步驟數 ÷ 適用步驟數（不適用不計入，進行中算未完成）。")}${li("全案平均完成度 = 各列（馬達列、PCB 列）完成度的平均。")}${li("目前階段 = 第一個尚未完成步驟所屬的階段（設計規劃 / 樣品製作 / 測試驗證 / 樣品交付）。")}</ul></section>
     <section><h3 class="font-semibold mb-1">6. 備份</h3><ul>${li("到「💾 資料備份」匯出 JSON 備份或匯入還原；專案頁可匯出進度主表 CSV（可用 Excel / Google 試算表開啟）。")}</ul></section>
   </div>`;
 }
@@ -1395,14 +1413,19 @@ function projectForm(p) {
     { key: "description", label: "專案說明", type: "textarea", value: p?.description, full: true },
     { key: "baseDate", label: "專案基準日", type: "date", value: p?.baseDate || todayISO() },
   ];
-  if (isNew) fields.push({ key: "template", label: "步驟範本", type: "select", options: Object.entries(STEP_TEMPLATES).map(([k, t]) => [k, t.label]), value: "motor" });
+  if (isNew) fields.push(
+    { key: "modules", label: "要做哪些項目（可自行組合；無人機＝馬達＋PCB，機器人關節＝馬達＋減速系統＋PCB）", type: "checkboxes", options: CONFIG_OPTIONS.map(o => [o, `${o}（${MODULE_STEPS[o].length} 步）`]), value: ["馬達", "PCB"], full: true },
+    { key: "template", label: "步驟範本", type: "select", options: [["modules", "依勾選的項目組合（另加 T0、設計變更、T1、交付）"], ...Object.entries(STEP_TEMPLATES).map(([k, t]) => [k, t.label])], value: "modules", full: true });
   openForm({
     title: isNew ? "新增專案" : "編輯專案",
     okLabel: isNew ? "建立專案" : "儲存",
     fields,
     onSave: v => {
       if (isNew) {
-        const np = { id: uid("p"), name: v.name, description: v.description, baseDate: v.baseDate, createdAt: todayISO(), steps: stepsFromTemplate(v.template), items: [] };
+        const combo = v.template === "modules";
+        if (combo && !v.modules.length) return "請至少勾選一個項目，或改選其他步驟範本";
+        const np = { id: uid("p"), name: v.name, description: v.description, baseDate: v.baseDate, createdAt: todayISO(), steps: combo ? stepsFromModules(v.modules) : stepsFromTemplate(v.template), items: [] };
+        if (combo) np.modules = configList(configText(v.modules));   // 新增型號時預設勾這些
         np.repeatSteps = defaultRepeatSteps();
         db.projects.push(np);
         if (cloud) cloud.accessDraft[np.id] = [cloud.email];   // 先由建立的人負責，之後可以改
@@ -1416,14 +1439,14 @@ function projectForm(p) {
   });
 }
 
-// ESC 列只能編輯自己的備註、階段與測試次數；型號資料（規格、數量、交期）跟著馬達列
+// PCB 列只能編輯自己的備註、階段與測試次數；型號資料（規格、數量、交期）跟著馬達列
 function escRowForm(p, it) {
   openForm({
     title: `編輯 ${itemName(it)}`,
     fields: [
-      ...(view.page === "item" && cycleSteps(p).length ? [{ key: "tests", label: "ESC 測試驗證次數（2 = T0、T1）", type: "number", value: itemTestCount(p, it) }] : []),
+      ...(view.page === "item" && cycleSteps(p).length ? [{ key: "tests", label: "PCB 測試驗證次數（2 = T0、T1）", type: "number", value: itemTestCount(p, it) }] : []),
       { key: "stage", label: "目前階段（留空 = 自動判斷）", value: it.stage, placeholder: itemStageLabel(p, { ...it, stage: "" }) },
-      { key: "note", label: "ESC 備註", type: "textarea", value: it.note, full: true },
+      { key: "note", label: "PCB 備註", type: "textarea", value: it.note, full: true },
     ],
     onSave: v => {
       const tests = v.tests === undefined ? null : Number(v.tests);
@@ -1442,7 +1465,7 @@ function itemForm(p, it) {
     fields: [
       { key: "model", label: "型號", value: it?.model, required: true },
       { key: "spec", label: "規格 / 對標產品", value: it?.spec },
-      { key: "config", label: "配置需求（馬達 + ESC 會多一列 ESC）", type: "select", options: CONFIG_OPTIONS, value: it?.config || CONFIG_OPTIONS[0] },
+      { key: "config", label: "配置需求（可複選；沒勾的項目步驟會設為不適用，PCB 和其他項目一起勾時會多一列 PCB）", type: "checkboxes", options: CONFIG_OPTIONS.map(o => [o, o]), value: it ? configList(it.config) : (p.modules || ["馬達"]), required: true, full: true },
       { key: "qty", label: "樣品數量 (pcs)", type: "number", value: it?.qty ?? "" },
       { key: "due", label: "預計交期", value: it?.due, placeholder: "例如 2026/12月中 或 2026-12-15" },
       ...(view.page === "item" && it && cycleSteps(p).length ? [{ key: "tests", label: "測試驗證次數（2 = T0、T1）", type: "number", value: it ? itemTestCount(p, it) : 2 }] : []),
@@ -1458,17 +1481,25 @@ function itemForm(p, it) {
       if (tests !== null && !(Number.isInteger(tests) && tests >= 1 && tests <= 20)) return "測試驗證次數必須是 1～20 的整數";
       // 新型號預設只有基本測試輪次（T0、第 1 輪），之後加開的輪次預設不適用
       const target = it || { id: uid("it"), part: "motor", statuses: defaultStatuses(p.steps, "motor") };
-      const newConfig = v.config;
-      // 改成「僅馬達」而 ESC 列已有進度 → 先確認再刪除 ESC 列
+      const newConfig = configText(v.config);
+      const before = it ? rowSnapshot(p, it) : null, oldConfig = it?.config;
+      Object.assign(target, { ...v, qty, config: newConfig });
+      // 改配置會讓已有進度的步驟變成不適用、或刪除已有進度的 PCB 列 → 先確認
+      const busy = x => ["進行中", "已完成"].includes(x);
+      const lost = it ? p.steps.filter(s => before[s.id] && !stepAppliesToRow(p, it, s) && busy(it.statuses[s.id])) : [];
       const child = it && escRowOf(p, it);
-      const dropEsc = child && !newConfig.includes("ESC") && rowHasProgress(child);
-      Object.assign(target, { ...v, qty, config: dropEsc ? it.config : newConfig });
-      if (!it) p.items.push(target);
-      syncEscRow(p, target);
-      commit();
-      if (dropEsc) appConfirm(`型號 ${target.model} 的 ESC 列已有進度，改成「僅馬達」會刪除 ESC 列的所有進度與排程，確定？`, () => {
-        target.config = newConfig; syncEscRow(p, target); commit();
-      }, { danger: true, okLabel: "刪除 ESC 列" });
+      const dropRow = child && !needsPcbRow(p, newConfig) && rowHasProgress(child);
+      if (lost.length || dropRow) {
+        target.config = oldConfig;
+        commit();
+        appConfirm(`型號 ${target.model} 改配置後：\n${lost.length ? `• ${lost.map(s => s.name).join("、")} 已有進度，會改成不適用\n` : ""}${dropRow ? "• PCB 列已有進度，會刪除 PCB 列的所有進度與排程\n" : ""}確定修改？`, () => {
+          target.config = newConfig; syncEscRow(p, target, before); commit();
+        }, { danger: true, okLabel: "確定修改" });
+      } else {
+        if (!it) p.items.push(target);
+        syncEscRow(p, target, before);
+        commit();
+      }
       if (tests !== null && tests !== itemTestCount(p, target)) changeTestCount(p, target, tests);
     },
   });
@@ -1516,7 +1547,7 @@ function exportProjectCSV(p) {
   const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const csvCols = groupColumns(p, p.items, Math.max(1, ...p.items.map(it => deliveryNo(parentOf(p, it)))));
   const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", ...csvCols.map(s => s.name), "完成度", "目前總體階段", "步驟負責人", "詳細備註"];
-  const rows = p.items.map(it => { const i = itemInfo(p, it); return [it.model, isEscRow(it) ? "ESC" : "馬達", `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, ...csvCols.map(s => rowHasStep(p, it, s) ? it.statuses[s.id] : ""), pct(itemProgress(p, it)), itemStageLabel(p, it), ownerSummary(p, it), it.note]; });
+  const rows = p.items.map(it => { const i = itemInfo(p, it); return [it.model, rowLabel(p, it), `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, ...csvCols.map(s => rowHasStep(p, it, s) ? it.statuses[s.id] : ""), pct(itemProgress(p, it)), itemStageLabel(p, it), ownerSummary(p, it), it.note]; });
   const csv = "﻿" + [head, ...rows].map(r => r.map(cell).join(",")).join("\r\n");
   downloadFile(`${p.name}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
 }
@@ -1545,7 +1576,7 @@ const ACTIONS = {
     const p = currentProject();
     const it = p.items.find(i => i.id === el.dataset.id);
     const child = escRowOf(p, it);
-    appConfirm(`確定刪除型號 ${it.model}？${child ? "\n它的 ESC 列也會一併刪除。" : ""}`, () => {
+    appConfirm(`確定刪除型號 ${it.model}？${child ? "\n它的 PCB 列也會一併刪除。" : ""}`, () => {
       const gone = new Set([it.id, child?.id]);
       p.items = p.items.filter(i => !gone.has(i.id));
       if (view.page === "item") { navHistory = navHistory.filter(v => !gone.has(v.itemId)); view = { page: "project", projectId: p.id, tab: "items" }; }
@@ -1602,7 +1633,7 @@ const ACTIONS = {
       } else {
         const s = { id: uid("st"), name, phase: "test", esc: false, cycle: null };
         p.steps.push(s);
-        p.items.forEach(it => { it.statuses[s.id] = stepAppliesToPart(s, isEscRow(it) ? "esc" : "motor") ? "待處理" : "不適用"; });
+        p.items.forEach(it => { it.statuses[s.id] = stepAppliesToRow(p, it, s) ? "待處理" : "不適用"; });
       }
       commit();
     });
@@ -1678,7 +1709,7 @@ const CHANGES = {
     const p = currentProject();
     const it = p.items.find(i => i.id === el.dataset.item);
     it.statuses[el.dataset.step] = el.value;
-    // 交付步驟：馬達與 ESC 一起交付，另一列同步
+    // 交付步驟：馬達與 PCB 一起交付，另一列同步
     const other = partnerRow(p, it);
     if (other && isDeliverStep(p, it, el.dataset.step) && other.statuses[el.dataset.step] !== undefined) other.statuses[el.dataset.step] = el.value;
     commit();
@@ -1698,17 +1729,18 @@ const CHANGES = {
   "step-phase": el => {
     const p = currentProject();
     const s = stepList(p, el.dataset.set).find(x => x.id === el.dataset.id);
-    const before = stepPartsSnapshot(s);
+    const before = stepRowsSnapshot(p, s);
     s.phase = el.value;
-    if (el.dataset.set !== "repeat") reapplyStep(p, s, before);   // 交付步驟馬達與 ESC 都要做
+    if (el.dataset.set !== "repeat") reapplyStep(p, s, before);   // 交付步驟馬達與 PCB 都要做
     commit();
   },
-  "step-esc": el => {
+  "step-module": el => {
     const p = currentProject();
     const s = p.steps.find(x => x.id === el.dataset.id);
-    const before = stepPartsSnapshot(s);
-    s.esc = el.checked;
-    // 勾成 ESC 步驟：馬達列改為不適用、ESC 列改為待處理；取消勾選則相反
+    const before = stepRowsSnapshot(p, s);
+    s.esc = el.value === "PCB";
+    if (el.value) s.module = el.value; else delete s.module;
+    // 沒勾這個項目的型號改為不適用；PCB 步驟在有 PCB 列的型號改由 PCB 列做
     reapplyStep(p, s, before);
     commit();
   },

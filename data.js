@@ -10,24 +10,47 @@ const PHASES = [
   { key: "test", label: "測試驗證" },
   { key: "deliver", label: "樣品交付" },
 ];
-// 配置需求：選「僅馬達」時，標記為 ESC 的步驟自動設為「不適用」
-const CONFIG_OPTIONS = ["僅馬達", "馬達 + ESC"];
+// 配置需求：可複選，存成「馬達、PCB」這樣的文字。每個步驟屬於某個項目（s.module）或共用；
+// 型號沒勾的項目，那些步驟設為不適用。PCB 步驟（s.esc）在型號同時勾了 PCB 和其他項目時，另外放在 PCB 列（程式裡的 part = "esc"）
+const CONFIG_OPTIONS = ["馬達", "減速系統", "PCB", "機構設計"];
+// 舊資料的「僅馬達」「馬達 + ESC」轉成新的選項
+function configList(config) {
+  const s = String(config || "").trim();
+  if (s === "僅馬達") return ["馬達"];
+  if (s === "馬達 + ESC") return ["馬達", "PCB"];
+  const picked = s.split(/[、,，]/).map(x => x.trim());
+  return CONFIG_OPTIONS.filter(o => picked.includes(o));
+}
+function configText(list) { return CONFIG_OPTIONS.filter(o => list.includes(o)).join("、"); }
+// 要不要另外一列追蹤 PCB：勾了 PCB 也勾了其他項目，而且專案裡有 PCB 步驟
+function needsPcbRow(p, config) {
+  const l = configList(config);
+  return l.includes("PCB") && l.some(x => x !== "PCB") && p.steps.some(s => s.esc);
+}
 
 // 子步驟：步驟底下可以再分幾個小步驟（例如馬達的樣品製作），步驟狀態由子步驟自動彙總
 const DEFAULT_BUILD_SUBS = ["磁鐵採購", "||矽鋼片採購", "機構加工", "定子繞線", "定子焊接"];
 const DEFAULT_ESC_BUILD_SUBS = ["外殼製作", "打版", "料件採購", "電路焊接"];
 // 名稱前加「||」＝與前一個子步驟同時進行（快速排程給同一段日期）
 function makeSubs(names) { return names.map(n => n.startsWith("||") ? { id: uid("ss"), name: n.slice(2), parallel: true } : { id: uid("ss"), name: n }); }
-// 新增專案時可選的步驟範本
+// 新增專案時，勾選要做哪些項目（例如無人機＝馬達＋PCB、機器人關節＝馬達＋減速系統＋PCB），各項目的步驟依序接起來，
+// 最後接共用的測試驗證與交付。[名稱, 階段, 子步驟]
+const MODULE_STEPS = {
+  "馬達": [["繪製3D圖面", "design"], ["磁路分析", "design"], ["繞線分析", "design"], ["樣品製作", "build", DEFAULT_BUILD_SUBS], ["樣品組裝", "build"]],
+  "減速系統": [["減速比與齒輪設計", "design"], ["減速機構3D圖面", "design"], ["齒輪與零件加工", "build"], ["減速機構組裝", "build"]],
+  "PCB": [["PCB外殼設計", "design"], ["PCB電路設計", "design"], ["PCB樣品製作", "build", DEFAULT_ESC_BUILD_SUBS], ["PCB韌體撰寫", "build"]],
+  "機構設計": [["需求規格確認", "design"], ["概念設計", "design"], ["3D建模", "design"], ["結構分析（CAE）", "design"], ["打樣加工", "build"], ["機構組裝", "build"]],
+};
+const COMMON_STEPS = [["T0樣品測試", "test"], ["設計變更", "test"], ["T1樣品測試", "test"], ["樣品交付", "deliver"]];
+// 其他不分項目的範本
 const STEP_TEMPLATES = {
-  motor: {
-    label: "無刷馬達樣品（馬達＋ESC，13 個步驟）",
+  production: {
+    label: "生產管理（規劃→備料→試產→量產→出貨，10 個步驟）",
     steps: [
-      ["繪製3D圖面", "design"], ["磁路分析", "design"], ["繞線分析", "design"],
-      ["樣品製作", "build", false, DEFAULT_BUILD_SUBS], ["樣品組裝", "build"],
-      ["ESC外殼設計", "design", true], ["ESC電路設計", "design", true], ["ESC樣品製作", "build", true, DEFAULT_ESC_BUILD_SUBS], ["ESC韌體撰寫", "build", true],
-      ["T0樣品測試", "test"], ["設計變更", "test"], ["T1樣品測試", "test"],
-      ["樣品交付", "deliver"],
+      ["生產需求確認", "design"], ["製程規劃與 SOP", "design"],
+      ["物料採購備料", "build"], ["治具與設備準備", "build"], ["試產", "build"],
+      ["試產檢討", "test"], ["品質檢驗", "test"],
+      ["量產", "build"], ["出貨檢驗", "deliver"], ["出貨", "deliver"],
     ],
   },
   general: {
@@ -39,9 +62,20 @@ const STEP_TEMPLATES = {
 
 function uid(prefix) { return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
 
-function stepsFromTemplate(key) {
-  return tagCycleSteps((STEP_TEMPLATES[key] || STEP_TEMPLATES.blank).steps.map(([name, phase, esc, subs]) => ({ id: uid("st"), name, phase, esc: !!esc, ...(subs ? { subs: makeSubs(subs) } : {}) })));
+function makeStep(name, phase, module, subs) {
+  return { id: uid("st"), name, phase, esc: module === "PCB", ...(module ? { module } : {}), ...(subs ? { subs: makeSubs(subs) } : {}) };
 }
+function stepsFromTemplate(key) {
+  return tagCycleSteps((STEP_TEMPLATES[key] || STEP_TEMPLATES.blank).steps.map(([name, phase]) => makeStep(name, phase)));
+}
+function stepsFromModules(modules) {
+  const steps = [];
+  CONFIG_OPTIONS.filter(m => modules.includes(m)).forEach(m => MODULE_STEPS[m].forEach(([name, phase, subs]) => steps.push(makeStep(name, phase, m, subs))));
+  COMMON_STEPS.forEach(([name, phase]) => steps.push(makeStep(name, phase)));
+  return tagCycleSteps(steps);
+}
+// 步驟所屬項目：PCB 步驟看 s.esc，其他看 s.module；空白＝共用（每個型號都做）
+function stepModule(s) { return s.esc ? "PCB" : (s.module || ""); }
 
 // ---- 測試輪次 ----
 // 樣品測試與設計變更的次數不固定：T0 是第 0 輪，之後每一輪 = 「設計變更N」＋「TN樣品測試」。
@@ -80,7 +114,7 @@ function splitEscRows(p) {
     if (it.part === "esc") return;
     out.push(it);
     let child = p.items.find(x => x.part === "esc" && x.parentId === it.id);
-    if (!child && String(it.config || "").includes("ESC")) {
+    if (!child && needsPcbRow(p, it.config)) {
       const statuses = {}, schedule = {};
       p.steps.forEach(s => {
         const sch = (it.schedule || {})[s.id];
@@ -110,6 +144,7 @@ function repeatStepId(k, j, tplId) { return `rp${k}.${j}.${tplId}`; }
 // 補齊資料：舊版的里程碑欄位移除、測試輪次標記補上、ESC 拆列、再次送樣範本（可重複執行）
 function normalizeProject(p) {
   delete p.milestones;
+  p.items.forEach(it => { if (it.config !== undefined) it.config = configText(configList(it.config)); });
   tagCycleSteps(p.steps);
   // 舊資料：馬達的「樣品製作」、ESC 的「ESC樣品製作」補上預設子步驟（只補一次；之後刪光也不會再補）
   p.steps.forEach(s => {

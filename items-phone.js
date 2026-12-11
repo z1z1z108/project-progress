@@ -1,5 +1,5 @@
 // ---- 手機版進度主表 ----
-// 每個型號（馬達、ESC 各一張）一張卡：完成度、目前階段、下一步、每個步驟的狀態色塊；點一下展開，直接改狀態
+// 每個型號（馬達、PCB 各一張）一張卡：完成度、目前階段、下一步、每個步驟的狀態色塊；點一下展開，直接改狀態
 const itemsOpen = new Set();   // 展開中的型號
 let overdueAll = false;        // 逾期清單是否全部列出
 const STEP_BLOCK_CLASS = { "已完成": "bg-emerald-500", "進行中": "bg-blue-500", "待處理": "bg-slate-200" };
@@ -35,7 +35,7 @@ function phoneItemCard(p, it, steps) {
       <span class="flex items-start gap-2 leading-7">
         <span class="flex-1 min-w-0 flex flex-wrap items-center gap-x-2">
         <span class="max-w-full break-words text-lg font-bold ${escRow ? "text-violet-700" : "text-slate-800"}">${esc(it.model)}</span>
-        <span class="shrink-0 px-2 py-0.5 rounded-full text-xs leading-4 ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${escRow ? "ESC" : "馬達"}</span>
+        <span class="shrink-0 px-2 py-0.5 rounded-full text-xs leading-4 ${escRow ? "bg-violet-100 text-violet-700" : "bg-slate-100 text-slate-600"}">${esc(rowLabel(p, it))}</span>
         ${late ? `<span class="shrink-0 px-1.5 py-0.5 rounded-full text-xs leading-4 font-semibold bg-rose-100 text-rose-700">⚠ ${late} 項逾期</span>` : ""}
         </span>
         <span class="shrink-0 font-bold text-slate-700">${pct(ratio)}</span>
