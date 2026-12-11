@@ -1565,16 +1565,16 @@ function exportItemCSV(p, it) {
     ...rows.map(r => [`${rowLabel(p, r)} 完成度`, `${pct(itemProgress(p, r))}（${itemStageLabel(p, r)}）`]),
     ["詳細備註", m.note], ["匯出日期", todayISO()],
     [],
-    ["部件", "步驟", "子步驟", "階段", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數"],
+    ["部件", "階段", "步驟", "子步驟", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數"],
   ];
   rows.forEach(r => rowSteps(p, r).filter(s => rowHasStep(p, r, s)).forEach(s => {
     const subs = stepSubs(r, s);
     if (r.statuses[s.id] === "不適用" && !subs.length) return;
     const { start, end } = stepSchedule(r, s.id), late = stepOverdueDays(r, s);
-    out.push([rowLabel(p, r), s.name, "", phase(s), r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || ""]);
+    out.push([rowLabel(p, r), phase(s), s.name, "", r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || ""]);
     subs.forEach(sub => {
       const id = subKey(s, sub), sc = stepSchedule(r, id), l = stepOverdueDays(r, { id });
-      out.push([rowLabel(p, r), s.name, sub.name, phase(s), r.statuses[id] || "待處理", effectiveOwner(r, id), sc.start, sc.end, days(sc.start, sc.end), l || ""]);
+      out.push([rowLabel(p, r), phase(s), s.name, sub.name, r.statuses[id] || "待處理", effectiveOwner(r, id), sc.start, sc.end, days(sc.start, sc.end), l || ""]);
     });
   }));
   const csv = "\ufeff" + out.map(r => r.map(cell).join(",")).join("\r\n");
