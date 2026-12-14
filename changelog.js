@@ -1,6 +1,7 @@
 // ---- 每日異動 ----
 // 每次存檔（commit）時，把專案和上一次畫面上的版本比對，寫成一句句的異動記錄，存在 p.changeLog：
-// [{ t: "2026-12-14 10:23", by: "王小明", text: "3906・磁路分析：待處理 → 進行中", item: 型號id }]
+// [{ t: "2026-12-14 10:23", by: "王小明", text: "3906・磁路分析：待處理 → 進行中", item: 型號id, k: 合併用的鍵, p/a/b: 前綴／原值／新值 }]
+// 同一天同一個步驟（或欄位）只留最後一筆，顯示當天最早的原值 → 最後的新值
 // 專案頁上方的「每日異動」依日期列出。日期到了自動轉「進行中」不算人為異動，不記錄。
 const LOG_KEEP_DAYS = 180, LOG_MAX = 3000, LOG_SHOW = 8;
 let logBase = {};             // 專案 id → 上一次畫面時的內容（JSON 字串）
@@ -32,7 +33,22 @@ function recordChanges() {
     if (!lines.length) return;
     const cut = isoToDay(todayISO()) - LOG_KEEP_DAYS;
     p.changeLog = (p.changeLog || []).filter(e => isoToDay(e.t.slice(0, 10)) >= cut);
-    lines.forEach(l => p.changeLog.push({ t, by, text: l.text, ...(l.item ? { item: l.item } : {}) }));
+    const day = t.slice(0, 10);
+    lines.forEach(l => {
+      const e = { t, by, text: l.text, ...(l.item ? { item: l.item } : {}) };
+      if (l.k) {
+        // 同一天同一個步驟／欄位只留最後一次；「從…改成…」的「從」保留當天第一次改之前的值，改回原樣就整筆拿掉
+        e.k = l.k;
+        const i = p.changeLog.findIndex(x => x.k === l.k && x.t.startsWith(day));
+        const old = i >= 0 ? p.changeLog.splice(i, 1)[0] : null;
+        if (l.p !== undefined) {
+          const a = old && old.a !== undefined ? old.a : l.a;
+          if (a === l.b) return;
+          Object.assign(e, { p: l.p, a, b: l.b, text: `${l.p}${a} → ${l.b}` });
+        }
+      }
+      p.changeLog.push(e);
+    });
     if (p.changeLog.length > LOG_MAX) p.changeLog = p.changeLog.slice(-LOG_MAX);
     logBase[p.id] = cur;
   });
@@ -53,10 +69,11 @@ function perfLabel(r) { return isGeneralPerf(r) ? `${r.round ? r.round + " " : "
 
 function diffProject(a, b, live) {
   const out = [];
-  const add = (text, item) => out.push({ text, item });
+  const add = (text, item, k) => out.push({ text, item, k });
+  const ft = (p, a, b, item, k) => out.push({ text: `${p}${a} → ${b}`, p, a: String(a), b: String(b), item, k });   // 可合併的「a → b」
   // 專案資訊
   const info = [["name", "名稱"], ["description", "說明"], ["baseDate", "基準日"]].filter(([k]) => (a[k] || "") !== (b[k] || "")).map(([, n]) => n);
-  if (info.length) add(`修改專案${info.join("、")}`);
+  if (info.length) add(`修改專案${info.join("、")}`, undefined, "info");
   // 步驟設定
   ["steps", "repeatSteps"].forEach(key => {
     const before = a[key] || [], after = b[key] || [];
@@ -69,7 +86,7 @@ function diffProject(a, b, live) {
       const o = before.find(x => x.id === s.id);
       if (o && o.name !== s.name) add(`${tag}「${o.name}」改名為「${s.name}」`);
     });
-    if (!added.length && !gone.length && !after.some(s => { const o = before.find(x => x.id === s.id); return o && o.name !== s.name; })) add(`修改${tag}設定`);
+    if (!added.length && !gone.length && !after.some(s => { const o = before.find(x => x.id === s.id); return o && o.name !== s.name; })) add(`修改${tag}設定`, undefined, `${key}|set`);
   });
   // 型號
   const names = { ...stepNameMap(a), ...stepNameMap(live) };
@@ -82,25 +99,24 @@ function diffProject(a, b, live) {
     const name = rowName(b, it), link = isEscRow(it) ? it.parentId : it.id;
     const n0 = out.length;
     if (!isEscRow(it)) {
-      if (o.model !== it.model) add(`型號 ${o.model} 改名為 ${it.model}`, link);
+      if (o.model !== it.model) ft("型號改名：", o.model, it.model, link, `${link}|model`);
       [["qty", "數量"], ["due", "預計交期"], ["config", "配置"]].forEach(([k, label]) => {
-        if (String(o[k] ?? "") !== String(it[k] ?? "")) add(`${name}：${label} ${o[k] || "（空白）"} → ${it[k] || "（空白）"}`, link);
+        if (String(o[k] ?? "") !== String(it[k] ?? "")) ft(`${name}：${label} `, o[k] || "（空白）", it[k] || "（空白）", link, `${link}|${k}`);
       });
       const edited = [["spec", "規格"], ["note", "備註"], ["params", "參數"], ["stage", "目前階段說明"]].filter(([k]) => JSON.stringify(o[k] ?? "") !== JSON.stringify(it[k] ?? "")).map(([, l]) => l);
-      if (edited.length) add(`${name}：修改${edited.join("、")}`, link);
+      if (edited.length) add(`${name}：修改${edited.join("、")}`, link, `${link}|edit`);
       const d0 = o.deliveryNo || 1, d1 = it.deliveryNo || 1;
-      if (d1 > d0) add(`${name}：開始第 ${d1} 次送樣`, link);
-      if (d1 < d0) add(`${name}：取消第 ${d0} 次送樣`, link);
+      if (d1 !== d0) ft(`${name}：送樣 `, `第 ${d0} 次`, `第 ${d1} 次`, link, `${link}|dno`);
       const dl0 = o.deliveries || [], dl1 = it.deliveries || [];
       dl1.forEach(d => {
         const x = dl0.find(y => y.no === d.no);
         if (!x) add(`${name}：新增第 ${d.no} 次交付記錄`, link);
-        else if (JSON.stringify({ ...x, history: 0 }) !== JSON.stringify({ ...d, history: 0 })) add(`${name}：修改第 ${d.no} 次交付記錄`, link);
+        else if (JSON.stringify({ ...x, history: 0 }) !== JSON.stringify({ ...d, history: 0 })) add(`${name}：修改第 ${d.no} 次交付記錄`, link, `${link}|dl${d.no}`);
       });
       dl0.filter(d => !dl1.some(y => y.no === d.no)).forEach(d => add(`${name}：刪除第 ${d.no} 次交付記錄`, link));
       Object.keys({ ...(o.repeatRounds || {}), ...(it.repeatRounds || {}) }).forEach(k => {
         const r0 = (o.repeatRounds || {})[k], r1 = (it.repeatRounds || {})[k];
-        if (r0 !== undefined && r1 !== undefined && r0 !== r1 && +k <= d1) add(`${name}：第 ${k} 次送樣改成 ${r1} 輪`, link);
+        if (r0 !== undefined && r1 !== undefined && r0 !== r1 && +k <= d1) ft(`${name}：第 ${k} 次送樣輪數 `, r0, r1, link, `${link}|rr${k}`);
       });
     }
     // 測試結果
@@ -108,8 +124,8 @@ function diffProject(a, b, live) {
     pr1.forEach(r => {
       const x = pr0.find(y => y.id === r.id);
       if (!x) add(`${name}：新增測試結果「${perfLabel(r)}」${isGeneralPerf(r) && r.result ? `（${r.result}）` : ""}`, link);
-      else if (isGeneralPerf(r) && (x.result || "") !== (r.result || "")) add(`${name}：測試結果「${perfLabel(r)}」${x.result || "未填"} → ${r.result || "未填"}`, link);
-      else if (JSON.stringify(x) !== JSON.stringify(r)) add(`${name}：修改測試結果「${perfLabel(r)}」`, link);
+      else if (isGeneralPerf(r) && (x.result || "") !== (r.result || "")) ft(`${name}：測試結果「${perfLabel(r)}」`, x.result || "未填", r.result || "未填", link, `perf|${r.id}`);
+      else if (JSON.stringify(x) !== JSON.stringify(r)) add(`${name}：修改測試結果「${perfLabel(r)}」`, link, `perfm|${r.id}`);
     });
     pr0.filter(r => !pr1.some(y => y.id === r.id)).forEach(r => add(`${name}：刪除測試結果「${perfLabel(r)}」`, link));
     // 步驟狀態：有子步驟時只記子步驟（步驟本身是彙總出來的）
@@ -117,18 +133,18 @@ function diffProject(a, b, live) {
     const leafOnly = keys => keys.filter(k => k.includes("~") || !keys.some(x => x.startsWith(k + "~")));
     const st = leafOnly(changedKeys(o.statuses, it.statuses, (x, y) => x === y)).filter(k => names[k]);
     if (st.length > 5) add(`${name}：${st.length} 個步驟狀態變更（${st.slice(0, 3).map(k => names[k]).join("、")}…）`, link);
-    else st.forEach(k => add(`${name}・${names[k]}：${o.statuses[k]} → ${it.statuses[k]}`, link));
+    else st.forEach(k => ft(`${name}・${names[k]}：`, o.statuses[k], it.statuses[k], link, `${it.id}|s|${k}`));
     // 排程日期
     const sc0 = o.schedule || {}, sc1 = it.schedule || {};
     const sk = leafOnly([...new Set([...Object.keys(sc0), ...Object.keys(sc1)])].filter(k => JSON.stringify(sc0[k] || {}) !== JSON.stringify(sc1[k] || {}))).filter(k => names[k]);
     if (sk.length > 5) add(`${name}：${sk.length} 個步驟的日期變更`, link);
-    else sk.forEach(k => add(`${name}・${names[k]}：日期 ${logRange(sc0[k])} → ${logRange(sc1[k])}`, link));
+    else sk.forEach(k => ft(`${name}・${names[k]}：日期 `, logRange(sc0[k]), logRange(sc1[k]), link, `${it.id}|d|${k}`));
     // 負責人
     const ow0 = o.owners || {}, ow1 = it.owners || {};
     const ok = [...new Set([...Object.keys(ow0), ...Object.keys(ow1)])].filter(k => (ow0[k] || "") !== (ow1[k] || "") && names[k]);
     if (ok.length > 5) add(`${name}：${ok.length} 個步驟的負責人變更`, link);
-    else ok.forEach(k => add(`${name}・${names[k]}：負責人 ${ow0[k] || "（無）"} → ${ow1[k] || "（無）"}`, link));
-    if (out.length === n0 && !isEscRow(it) && logStrip(o) !== logStrip(it)) add(`${name}：修改資料`, link);
+    else ok.forEach(k => ft(`${name}・${names[k]}：負責人 `, ow0[k] || "（無）", ow1[k] || "（無）", link, `${it.id}|o|${k}`));
+    if (out.length === n0 && !isEscRow(it) && logStrip(o) !== logStrip(it)) add(`${name}：修改資料`, link, `${link}|misc`);
   });
   return out;
 }
