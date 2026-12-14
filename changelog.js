@@ -150,6 +150,40 @@ function diffProject(a, b, live) {
 }
 
 // ---- 畫面 ----
+// 同一天同一個步驟（或同一個型號的資料）合成一列：狀態、日期、負責人…各自取「當天最早的原值 → 最後的新值」，
+// 改回原樣的拿掉；時間、修改人取最後一次。舊的記錄沒有 p/a/b，從文字拆出來
+function splitLogText(e) {
+  const i = e.text.indexOf("：");
+  if (i < 0) return null;
+  const label = e.text.slice(0, i), rest = e.text.slice(i + 1);
+  if (e.p !== undefined) return { label, field: e.p.slice(i + 1).trim(), a: e.a, b: e.b };
+  const j = rest.indexOf(" → ");
+  if (j < 0) return { label, field: rest, plain: true };
+  const left = rest.slice(0, j), sp = left.lastIndexOf(" ");
+  return { label, field: sp < 0 ? "" : left.slice(0, sp), a: left.slice(sp + 1), b: rest.slice(j + 3) };
+}
+function groupDayLog(entries) {
+  const groups = new Map(), rows = [];
+  entries.forEach(e => {
+    const s = splitLogText(e);
+    if (!s) { rows.push({ ...e }); return; }
+    let g = groups.get(s.label);
+    if (!g) { g = { label: s.label, fields: new Map(), row: null }; groups.set(s.label, g); }
+    const f = g.fields.get(s.field);
+    if (s.plain) g.fields.set(s.field, { plain: true });
+    else g.fields.set(s.field, { a: f && !f.plain ? f.a : s.a, b: s.b });
+    if (g.row) rows.splice(rows.indexOf(g.row), 1);   // 移到最後一次修改的位置
+    g.row = { t: e.t, by: e.by, item: e.item || (g.row && g.row.item), group: g };
+    rows.push(g.row);
+  });
+  return rows.map(r => {
+    if (!r.group) return r;
+    const parts = [...r.group.fields.entries()].sort((x, y) => (x[0] === "" ? 0 : 1) - (y[0] === "" ? 0 : 1)).filter(([, v]) => v.plain || v.a !== v.b)   // 狀態放最前面
+      .map(([field, v]) => v.plain ? field : `${field ? field + " " : ""}${v.a} → ${v.b}`);
+    return parts.length ? { t: r.t, by: r.by, item: r.item, text: `${r.group.label}：${parts.join("；")}` } : null;
+  }).filter(Boolean).reverse();
+}
+
 const WEEKDAY = "日一二三四五六";
 function logDayLabel(day) {
   const d = new Date(day + "T00:00:00");
@@ -162,7 +196,7 @@ function renderChangeLog(p) {
   const day = logDayOf[p.id] || today;
   const days = [...new Set(log.map(e => e.t.slice(0, 10)))].sort();
   const prev = [...days].reverse().find(d => d < day), next = days.find(d => d > day && d <= today);
-  const list = log.filter(e => e.t.startsWith(day)).reverse();
+  const list = groupDayLog(log.filter(e => e.t.startsWith(day)));
   const key = `${p.id}|${day}`, all = logOpenAll.has(key);
   const shown = all ? list : list.slice(0, LOG_SHOW);
   const nav = "border rounded-lg px-2.5 py-1 text-sm hover:bg-slate-100 disabled:opacity-30 disabled:hover:bg-transparent";
