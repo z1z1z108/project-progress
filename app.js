@@ -910,7 +910,7 @@ function renderItemDetail() {
         <button data-action="item-set-rounds" class="px-3 py-1 text-sm font-bold text-slate-800 border-x min-w-[3rem] text-center hover:bg-slate-100" title="點一下直接輸入次數">${itemTestCount(p, it)} 次</button>
         <button data-action="item-add-round" class="px-3 py-1 text-sm hover:bg-slate-100" title="增加一次（設計變更＋樣品測試）">＋</button>
       </div>
-      <span class="text-xs text-slate-500">${Array.from({ length: Math.max(0, itemTestCount(p, it)) }, (_, i) => i === 0 ? "T0" : `${cycleStepName(i, "change")} → T${i}`).join(" → ") || "無"}</span>`}
+      <span class="text-xs text-slate-500">${Array.from({ length: Math.max(0, itemTestCount(p, it)) }, (_, i) => `${i === 0 ? "" : `${cycleStepName(i, "change")} → `}T${i}${testResultChip(roundResult(it, `T${i}`), "ml-0.5 !px-1.5 !text-[11px]")}`).join(" → ") || "無"}</span>`}
     </div>
   </div>
   ${escRow ? "" : renderParamsCard(it)}
@@ -961,7 +961,7 @@ function renderItemDetail() {
     </div>` : `<p class="text-sm text-slate-400 py-6 text-center">這個型號沒有適用的步驟</p>`}
   </div>
   ${escRow ? "" : renderDeliveries(p, it)}
-  ${escRow ? "" : renderPerfRecords(p, it)}`;
+  ${renderPerfRecords(p, it)}`;
 }
 
 // ---- 交付與客戶反饋（送樣次數） ----
@@ -1205,16 +1205,59 @@ function perfSummary(rows) {
   if (w) out.push(`最大系統功率 ${w.r[7]} W`);
   return out;
 }
+// 測試結果（rec.kind = "general"）：對應 T0、T1…，記錄結果與任意欄位的數據（第一列是欄位名稱）；沒有 kind 的是拉力測試
+const TEST_RESULTS = [
+  ["通過", "bg-emerald-100 text-emerald-700"], ["有條件通過", "bg-amber-100 text-amber-700"],
+  ["未通過", "bg-rose-100 text-rose-700"], ["待判定", "bg-slate-100 text-slate-600"],
+];
+function isGeneralPerf(rec) { return rec.kind === "general"; }
+// 甘特圖連結上顯示的重點：測試結果顯示結果，拉力測試顯示最大拉力等
+function perfSummaryOf(rec) { return isGeneralPerf(rec) ? (rec.result ? [`結果：${rec.result}`] : []) : perfSummary(rec.rows || []); }
+function testResultChip(result, extra = "") {
+  if (!result) return "";
+  const cls = (TEST_RESULTS.find(r => r[0] === result) || TEST_RESULTS[3])[1];
+  return `<span class="px-2 py-0.5 rounded-full text-xs font-medium ${cls} ${extra}">${esc(result)}</span>`;
+}
+// 某一輪（T0、T1…）最新的測試結果；只看首次送樣（或沒指定送樣次數）的記錄
+function roundResult(it, round) {
+  const recs = (it.perfRecords || []).filter(r => isGeneralPerf(r) && r.round === round && (!r.delivery || r.delivery === 1));
+  return recs.sort((a, b) => String(a.date || "").localeCompare(String(b.date || ""))).pop()?.result || "";
+}
+function perfHeadHTML(rec) {
+  if (isGeneralPerf(rec)) return `<tr>${(rec.cols || []).map(c => `<th class="px-2 py-1.5 font-medium whitespace-nowrap text-left">${esc(c)}</th>`).join("")}</tr>`;
+  return `<tr>${PERF_COLS.map(c => `<th class="px-2 py-1.5 font-medium whitespace-nowrap text-right">${c.label}<div class="text-[10px] text-slate-300 font-normal">(${c.unit})</div></th>`).join("")}</tr>`;
+}
+function perfCellHTML(v) {
+  const num = /^[-+]?[\d,]*\.?\d+%?$/.test(String(v ?? "").trim());
+  return `<td class="px-2 py-1 whitespace-nowrap ${num ? "text-right tabular-nums" : "text-left"}">${esc(v)}</td>`;
+}
+// 標題下面的一行：拉力測試是匝數／螺旋槳／電調；測試結果是結果標籤
+function perfMetaHTML(rec) {
+  if (isGeneralPerf(rec)) return rec.result ? `<div class="mt-1.5">${testResultChip(rec.result)}</div>` : "";
+  return `<div class="text-xs text-slate-600 mt-1">匝數 <b>${esc(rec.turns) || "—"}</b> ｜ 螺旋槳 <b>${esc(rec.prop) || "—"}</b> ｜ 電調 <b>${esc(rec.esc) || "—"}</b></div>`;
+}
+function perfTableHTML(rec) {
+  if (!(rec.rows || []).length) return "";
+  return `<div class="overflow-x-auto">
+        <table class="text-xs w-full">
+          <thead class="bg-slate-700 text-white">${perfHeadHTML(rec)}</thead>
+          <tbody>${rec.rows.map(r => `<tr class="border-b last:border-0 hover:bg-slate-50">${r.map(perfCellHTML).join("")}</tr>`).join("")}</tbody>
+        </table>
+      </div>`;
+}
 function renderPerfRecords(p, it) {
-  const recs = it.perfRecords || [];
+  const recs = it.perfRecords || [], escRow = isEscRow(it);
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 mt-4">
     <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
       <div>
-        <h3 class="font-semibold text-slate-800">📈 送樣測試記錄</h3>
-        <p class="text-xs text-slate-500 mt-0.5">每次送樣的拉力測試數據；可直接從 Excel 複製整張表貼上。</p>
+        <h3 class="font-semibold text-slate-800">📈 ${escRow ? "PCB " : ""}測試結果與記錄</h3>
+        <p class="text-xs text-slate-500 mt-0.5">記錄 T0、T1…每次測試的結果；測試數據可以從 Excel 複製整張表貼上，欄位不限。${escRow ? "" : "馬達的拉力測試表用「拉力測試數據」，會自動算出最大拉力。"}</p>
       </div>
-      <button data-action="add-perf" class="bg-slate-800 text-white rounded-lg px-3 py-1.5 text-sm hover:bg-slate-700">➕ 新增測試記錄</button>
+      <div class="flex flex-wrap gap-2">
+        <button data-action="add-test-result" class="bg-slate-800 text-white rounded-lg px-3 py-1.5 text-sm hover:bg-slate-700">➕ 記錄測試結果</button>
+        ${escRow ? "" : `<button data-action="add-perf" class="border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">➕ 拉力測試數據</button>`}
+      </div>
     </div>
     ${recs.length ? recs.map(rec => `
     <div class="border rounded-lg mb-4 last:mb-0">
@@ -1224,25 +1267,55 @@ function renderPerfRecords(p, it) {
             ${rec.delivery ? `<span class="ml-1 px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700">第 ${rec.delivery} 次送樣</span>` : ""}
             ${rec.round ? `<span class="ml-1 px-2 py-0.5 rounded-full text-xs bg-indigo-100 text-indigo-700">${esc(rec.round)}</span>` : ""}
             ${rec.date ? `<span class="ml-1 text-xs font-normal text-slate-500">${esc(rec.date)}</span>` : ""}</div>
-          <div class="text-xs text-slate-600 mt-1">匝數 <b>${esc(rec.turns) || "—"}</b> ｜ 螺旋槳 <b>${esc(rec.prop) || "—"}</b> ｜ 電調 <b>${esc(rec.esc) || "—"}</b></div>
-          ${perfSummary(rec.rows).length ? `<div class="text-xs text-emerald-700 mt-1">${perfSummary(rec.rows).map(esc).join(" ｜ ")}</div>` : ""}
+          ${perfMetaHTML(rec)}
+          ${!isGeneralPerf(rec) && perfSummary(rec.rows).length ? `<div class="text-xs text-emerald-700 mt-1">${perfSummary(rec.rows).map(esc).join(" ｜ ")}</div>` : ""}
         </div>
         <div class="flex gap-1">
           <button data-action="edit-perf" data-id="${rec.id}" class="border rounded px-2 py-1 text-xs hover:bg-white">✏ 編輯</button>
           <button data-action="delete-perf" data-id="${rec.id}" class="border border-rose-200 text-rose-600 rounded px-2 py-1 text-xs hover:bg-rose-50">🗑 刪除</button>
         </div>
       </div>
-      <div class="overflow-x-auto">
-        <table class="text-xs w-full">
-          <thead class="bg-slate-700 text-white"><tr>${PERF_COLS.map(c => `<th class="px-2 py-1.5 font-medium whitespace-nowrap text-right">${c.label}<div class="text-[10px] text-slate-300 font-normal">(${c.unit})</div></th>`).join("")}</tr></thead>
-          <tbody>${rec.rows.map(r => `<tr class="border-b last:border-0 hover:bg-slate-50">${r.map(v => `<td class="px-2 py-1 text-right tabular-nums whitespace-nowrap">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody>
-        </table>
-      </div>
-      ${rec.note ? `<p class="text-xs text-slate-600 px-4 py-2 border-t whitespace-pre-line">${esc(rec.note)}</p>` : ""}
+      ${perfTableHTML(rec)}
+      ${rec.note ? `<p class="text-xs text-slate-600 px-4 py-2 ${(rec.rows || []).length ? "border-t" : ""} whitespace-pre-line">${esc(rec.note)}</p>` : ""}
     </div>`).join("") : `<p class="text-sm text-slate-400 py-4 text-center">尚無測試記錄</p>`}
   </div>`;
 }
+// 測試結果的表單：對應哪一次測試、結果、日期、數據（可不填）與說明
+function testResultForm(p, it, rec) {
+  const rounds = Array.from({ length: Math.max(1, itemTestCount(p, it)) }, (_, i) => `T${i}`);
+  const firstOpen = rounds.find(r => !roundResult(it, r)) || rounds[rounds.length - 1];
+  openForm({
+    title: rec ? `編輯測試結果：${rec.title}` : `記錄測試結果：${itemName(it)}`,
+    okLabel: rec ? "儲存" : "新增",
+    fields: [
+      { key: "round", label: "對應測試", type: "select", options: [...rounds.map(r => [r, r]), ["", "（其他測試）"]], value: rec ? rec.round || "" : firstOpen },
+      { key: "result", label: "測試結果", type: "select", options: TEST_RESULTS.map(r => [r[0], r[0]]), value: rec?.result ?? "通過" },
+      { key: "date", label: "測試日期", type: "date", value: rec?.date ?? todayISO() },
+      { key: "delivery", label: "第幾次送樣", type: "select", options: [["", "（不指定）"], ...Array.from({ length: deliveryNo(parentOf(p, it)) }, (_, i) => [String(i + 1), `第 ${i + 1} 次`])], value: rec ? String(rec.delivery || "") : String(deliveryNo(parentOf(p, it))) },
+      { key: "title", label: "名稱（留空 = 對應測試＋測試結果，例如「T0 測試結果」）", value: rec?.title, full: true },
+      { key: "table", label: "測試數據（可不填）：從 Excel 選取表格複製後貼上，第一列當作欄位名稱，欄位不限", type: "textarea", rows: 8, mono: true, full: true,
+        value: rec && (rec.rows || []).length ? [rec.cols, ...rec.rows].map(r => r.join("\t")).join("\n") : "" },
+      { key: "note", label: "測試說明 / 問題與對策", type: "textarea", rows: 4, value: rec?.note, full: true },
+    ],
+    onSave: v => {
+      const grid = parseTSV(v.table);
+      if (grid.length === 1) return "測試數據只有一列：第一列是欄位名稱，下面至少要有一列數據";
+      const width = Math.max(0, ...grid.map(r => r.length));
+      const cols = grid.length ? Array.from({ length: width }, (_, i) => grid[0][i] || `欄${i + 1}`) : [];
+      const rows = grid.slice(1).map(r => Array.from({ length: width }, (_, i) => r[i] ?? ""));
+      if (!v.table.trim() && !v.note) return "請貼上測試數據，或填寫測試說明";
+      const data = {
+        kind: "general", title: v.title || `${v.round || "其他"} 測試結果`, round: v.round, result: v.result, date: v.date,
+        delivery: v.delivery ? Number(v.delivery) : null, cols, rows, note: v.note,
+      };
+      if (rec) Object.assign(rec, data);
+      else (it.perfRecords = it.perfRecords || []).push({ id: uid("pf"), ...data });
+      commit();
+    },
+  });
+}
 function perfForm(p, it, rec) {
+  if (rec && isGeneralPerf(rec)) return testResultForm(p, it, rec);
   const rounds = Array.from({ length: Math.max(0, itemTestCount(p, it)) }, (_, i) => `T${i}`);
   openForm({
     title: rec ? `編輯測試記錄：${rec.title}` : `新增測試記錄：型號 ${it.model}`,
@@ -1348,7 +1421,7 @@ function renderHelp() {
     <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("用手機看時，甘特圖會縮放到螢幕寬度，不用左右捲動；點步驟可以展開修改日期、狀態和負責人，按「近期 5 週」只看前 1 週到後 4 週和逾期的步驟。")}${li("每個步驟和子步驟都可以選「負責人」，名單是所有專案填過的名字，沒有的話選「＋ 輸入新名字…」；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；PCB樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 PCB 的測試次數分開計算。")}${li("在進度主表點型號（或 PCB 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「二次・設計變更」「二次・樣品測試」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 PCB 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 送樣測試記錄」按「新增測試記錄」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 測試結果與記錄」按「記錄測試結果」，選對應的測試（T0、T1…）和結果（通過／有條件通過／未通過／待判定），測試數據可以從 Excel 複製任何表格貼上（第一列當欄位名稱），也可以只寫說明；結果會顯示在型號頁「測試驗證次數」旁邊。PCB 列也可以記錄自己的測試結果。")}${li("馬達的拉力測試表按「拉力測試數據」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
     <section><h3 class="font-semibold mb-1">5. 進度計算方式</h3><ul>${li("每款完成度 = 已完成步驟數 ÷ 適用步驟數（不適用不計入，進行中算未完成）。")}${li("全案平均完成度 = 各列（馬達列、PCB 列）完成度的平均。")}${li("目前階段 = 第一個尚未完成步驟所屬的階段（設計規劃 / 樣品製作 / 測試驗證 / 樣品交付）。")}</ul></section>
     <section><h3 class="font-semibold mb-1">6. 備份</h3><ul>${li("到「💾 資料備份」匯出 JSON 備份或匯入還原；專案頁可匯出進度主表 CSV（可用 Excel / Google 試算表開啟）。")}</ul></section>
   </div>`;
@@ -1626,6 +1699,7 @@ const ACTIONS = {
   "next-delivery": () => nextDeliveryForm(currentProject(), currentItem()),
   "cancel-delivery": () => cancelDelivery(currentProject(), currentItem()),
   "add-perf": () => perfForm(currentProject(), currentItem(), null),
+  "add-test-result": () => testResultForm(currentProject(), currentItem(), null),
   "edit-perf": el => { const it = currentItem(); perfForm(currentProject(), it, (it.perfRecords || []).find(r => r.id === el.dataset.id)); },
   "delete-perf": el => {
     const it = currentItem();

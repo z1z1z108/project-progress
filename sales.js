@@ -275,7 +275,7 @@ function renderSalesItem() {
 
   ${renderSalesGantt(p, m)}
 
-  ${salesPerfCard(m)}
+  ${salesPerfCard(p, m)}
 
   <div class="bg-white rounded-xl shadow-sm p-5 mb-4">
     <h3 class="font-semibold text-slate-800 mb-3">📦 送樣與客戶反饋</h3>
@@ -310,28 +310,24 @@ function salesSpecsCard(m) {
   </div>`;
 }
 // 測試結果：每筆送樣測試的重點數字＋完整數據表（唯讀）
-function salesPerfCard(m) {
-  const recs = m.perfRecords || [];
+function salesPerfCard(p, m) {
+  const parts = salesRows(p, m);
+  const recs = parts.flatMap(r => (r.perfRecords || []).map(rec => ({ rec, tag: parts.length > 1 ? rowLabel(p, r) : "" })));
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 mb-4">
     <h3 class="font-semibold text-slate-800 mb-3">📈 測試結果</h3>
-    ${recs.length ? recs.map(rec => `
+    ${recs.length ? recs.map(({ rec, tag }) => `
     <div id="perf-${rec.id}" class="border rounded-lg mb-4 last:mb-0 scroll-mt-4">
       <div class="px-4 py-3 bg-slate-50 border-b rounded-t-lg">
-        <div class="font-semibold text-slate-800">${esc(rec.title)}
+        <div class="font-semibold text-slate-800">${tag ? `<span class="mr-1 px-2 py-0.5 rounded-full text-xs bg-slate-200 text-slate-600">${esc(tag)}</span>` : ""}${esc(rec.title)}
           ${rec.delivery ? `<span class="ml-1 px-2 py-0.5 rounded-full text-xs bg-orange-100 text-orange-700">第 ${rec.delivery} 次送樣</span>` : ""}
           ${rec.round ? `<span class="ml-1 px-2 py-0.5 rounded-full text-xs bg-indigo-100 text-indigo-700">${esc(rec.round)}</span>` : ""}
           ${rec.date ? `<span class="ml-1 text-xs font-normal text-slate-500">${esc(rec.date)}</span>` : ""}</div>
-        <div class="text-xs text-slate-600 mt-1">匝數 <b>${esc(rec.turns) || "—"}</b> ｜ 螺旋槳 <b>${esc(rec.prop) || "—"}</b> ｜ 電調 <b>${esc(rec.esc) || "—"}</b></div>
-        ${perfSummary(rec.rows || []).length ? `<div class="flex flex-wrap gap-2 mt-2">${perfSummary(rec.rows).map(t => `<span class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-medium">${esc(t)}</span>`).join("")}</div>` : ""}
+        ${perfMetaHTML(rec)}
+        ${!isGeneralPerf(rec) && perfSummary(rec.rows || []).length ? `<div class="flex flex-wrap gap-2 mt-2">${perfSummary(rec.rows).map(t => `<span class="px-2 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-medium">${esc(t)}</span>`).join("")}</div>` : ""}
       </div>
-      <div class="overflow-x-auto">
-        <table class="text-xs w-full">
-          <thead class="bg-slate-700 text-white"><tr>${PERF_COLS.map(c => `<th class="px-2 py-1.5 font-medium whitespace-nowrap text-right">${c.label}<div class="text-[10px] text-slate-300 font-normal">(${c.unit})</div></th>`).join("")}</tr></thead>
-          <tbody>${(rec.rows || []).map(r => `<tr class="border-b last:border-0 hover:bg-slate-50">${r.map(v => `<td class="px-2 py-1 text-right tabular-nums whitespace-nowrap">${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody>
-        </table>
-      </div>
-      ${rec.note ? `<p class="text-xs text-slate-600 px-4 py-2 border-t whitespace-pre-line">${esc(rec.note)}</p>` : ""}
+      ${perfTableHTML(rec)}
+      ${rec.note ? `<p class="text-xs text-slate-600 px-4 py-2 ${(rec.rows || []).length ? "border-t" : ""} whitespace-pre-line">${esc(rec.note)}</p>` : ""}
     </div>`).join("") : `<p class="text-sm text-slate-400">還沒有測試記錄。</p>`}
   </div>`;
 }
@@ -382,10 +378,10 @@ function salesGanttRows(p, m, mode) {
   const roll = sts => sts.every(x => x === "已完成") ? "已完成" : sts.some(x => x === "進行中" || x === "已完成") ? "進行中" : "待處理";
   if (mode === "detail") {
     rows.forEach(r => {
-      const tag = isEscRow(r) ? "PCB・" : (rows.length > 1 ? "馬達・" : "");
+      const tag = rows.length > 1 ? `${rowLabel(p, r)}・` : "";
       rowSteps(p, r).filter(s => r.statuses[s.id] !== "不適用").forEach(s => {
         const sc = stepSchedule(r, s.id);
-        out.push({ key: `${r.id}|${s.id}`, label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: isEscRow(r) ? [] : salesPerfForStep(p, m, s) });
+        out.push({ key: `${r.id}|${s.id}`, label: tag + s.name, start: sc.start, end: sc.end, status: r.statuses[s.id] || "待處理", owner: stepOwner(r, s.id), group: !!stepSubs(r, s).length, perf: salesPerfForStep(p, r, s) });
         stepSubs(r, s).forEach(sub => {
           const k = subKey(s, sub), ss = stepSchedule(r, k);
           if (r.statuses[k] !== "不適用") out.push({ key: `${r.id}|${k}`, label: sub.name, sub: true, start: ss.start, end: ss.end, status: r.statuses[k] || "待處理", owner: effectiveOwner(r, k) });
@@ -436,7 +432,7 @@ function renderSalesGantt(p, m) {
   if (!placed.length) return `<div class="bg-white rounded-xl shadow-sm p-5 mb-4">${head}<p class="text-sm text-slate-400 py-6 text-center">工程還沒排定日期，排好後這裡會顯示時程。</p></div>`;
 
   if (phoneGantt()) {
-    const perfLinks = r => (r.perf || []).map(rec => `<a href="#perf-${rec.id}" class="block rounded-lg px-3 py-2 mt-1 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">📈 ${esc(rec.title)}${perfSummary(rec.rows || []).length ? `：${esc(perfSummary(rec.rows).join("、"))}` : ""}</a>`).join("");
+    const perfLinks = r => (r.perf || []).map(rec => `<a href="#perf-${rec.id}" class="block rounded-lg px-3 py-2 mt-1 bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">📈 ${esc(rec.title)}${perfSummaryOf(rec).length ? `：${esc(perfSummaryOf(rec).join("、"))}` : ""}</a>`).join("");
     return `<div class="bg-white rounded-xl shadow-sm p-3 mb-4">${head}
       ${renderPhoneGantt(rows.map(r => ({ ...r, name: r.label, extra: perfLinks(r) })), { dueDay, text: { todo: "未開始", late: "落後" } })}
       <p class="text-xs text-slate-400 mt-1">日期為工程排定的預計時程，實際以工程更新為準。</p>
@@ -470,7 +466,7 @@ function renderSalesGantt(p, m) {
     // 有測試記錄的測試步驟：色條後面顯示測試結果，點一下跳到下方完整數據
     if (r.perf && r.perf.length) {
       const at = r.end ? x(isoToDay(r.end)) + W + 6 : 6;
-      bar += `<div class="absolute top-1/2 -translate-y-1/2 z-[6] flex gap-1 whitespace-nowrap" style="left:${at}px">${r.perf.map(rec => `<a href="#perf-${rec.id}" class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] hover:bg-emerald-100" title="${esc(rec.title)}：${esc(perfSummary(rec.rows || []).join("、"))}">📈 ${esc(perfSummary(rec.rows || [])[0] || rec.title)}</a>`).join("")}</div>`;
+      bar += `<div class="absolute top-1/2 -translate-y-1/2 z-[6] flex gap-1 whitespace-nowrap" style="left:${at}px">${r.perf.map(rec => `<a href="#perf-${rec.id}" class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] hover:bg-emerald-100" title="${esc(rec.title)}：${esc(perfSummaryOf(rec).join("、"))}">📈 ${esc(perfSummaryOf(rec)[0] || rec.title)}</a>`).join("")}</div>`;
     }
     return `<div class="flex border-b h-9">
       <div class="${LW} shrink-0 sticky left-0 z-20 bg-white px-3 flex items-center text-sm truncate ${r.sub ? "pl-6 text-slate-500 text-xs" : r.group ? "font-semibold" : ""}" title="${esc(r.label)}"><div class="min-w-0"><div class="truncate leading-tight">${r.sub ? "└ " : ""}${esc(r.label)}</div>${r.owner ? `<div class="truncate text-[10px] leading-tight font-normal text-slate-500" title="負責人：${esc(r.owner)}">👤 ${esc(r.owner)}</div>` : ""}</div>${r.perf && r.perf.length ? `<a href="#perf-${r.perf[0].id}" class="ml-1 text-emerald-600" title="有測試結果，點一下看完整數據">📈</a>` : ""}${!r.start ? `<span class="ml-auto pl-1 shrink-0 text-[10px] text-slate-300">未排程</span>` : ""}</div>
