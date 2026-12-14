@@ -16,7 +16,7 @@ function goBack() {
 }
 // 只有管理者能存檔；業務帳號就算觸發了修改也不會寫入
 // 網頁版的權限由 cloud.js 逐一專案檢查，沒有權限的修改不會存到雲端
-function commit() { if (!cloud && !canEdit()) { render(); return; } db.viewerCopy = false; saveDB(db); render(); }
+function commit() { if (!cloud && !canEdit()) { render(); return; } db.viewerCopy = false; recordChanges(); saveDB(db); render(); }
 
 // 使用者輸入的文字一律跳脫，避免被當成 HTML
 function esc(s) {
@@ -298,6 +298,7 @@ function progressBar(ratio, height = "h-2") {
 // ---- 渲染入口（保留捲動位置，改狀態時畫面不會跳回最上面） ----
 function render() {
   autoStartSteps();
+  changeSnapshot();
   if (!currentUser()) { document.getElementById("app").innerHTML = renderLogin(); return; }
   if (cloud && view.page === "accounts" && !cloud.owner) view = { page: "home", projectId: null, tab: "items" };
   if (isSales() && !["home", "project", "item", "help"].includes(view.page)) view = { page: "home", projectId: null, tab: "items" };
@@ -475,6 +476,7 @@ function renderProject() {
       <div class="mt-2">${progressBar(projectProgress(p))}</div>
     </div>
   </div>
+  ${view.tab === "steps" ? "" : renderChangeLog(p)}
   <p class="text-xs text-slate-500 mb-3 ${phoneGantt() ? "hidden" : ""}">階段統計以「列」計算：馬達與 PCB 各算一項${escCount ? `（含 PCB 的型號 ${escCount} 款）` : ""}；全案平均完成度 = 所有列完成度的平均。</p>
   <div class="flex gap-1 border-b mb-4">
     ${tabs.map(([k, label]) => `<button data-action="tab" data-tab="${k}" class="px-4 py-2 text-sm -mb-px border-b-2 ${view.tab === k ? "border-slate-800 font-semibold text-slate-800" : "border-transparent text-slate-500 hover:text-slate-700"}">${label}</button>`).join("")}
@@ -1929,7 +1931,7 @@ document.addEventListener("change", e => {
   if (fn && !waitForDatePick(el, fn)) fn(el);
 });
 
-Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS, GANTT_ACTIONS, ITEMS_PHONE_ACTIONS);
+Object.assign(ACTIONS, AUTH_ACTIONS, SALES_ACTIONS_MAP, DRIVE_ACTIONS, CLOUD_ACTIONS, GANTT_ACTIONS, ITEMS_PHONE_ACTIONS, CHANGELOG_ACTIONS);
 render();
 // 滑鼠滾輪停在已選取的數字欄位上會偷偷改數字（例如輪數 1 變 10）→ 先取消選取
 document.addEventListener("wheel", e => { const el = document.activeElement; if (el && el.type === "number" && e.target === el) el.blur(); }, { passive: true });

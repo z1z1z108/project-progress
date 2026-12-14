@@ -312,6 +312,7 @@ async function cloudRefresh(manual = false) {
     } else cloudSetMeta(c, meta);   // 共用權限可能改過
     c.status = "saved";
     c.message = "";
+    changeSnapshot();   // 別人的更新不算在自己的異動裡
     if (manual || !cloudUserBusy()) render(); else cloudSetStatus("saved");
   } catch (e) {
     if (cloud !== c) return;
