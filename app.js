@@ -1236,12 +1236,39 @@ function perfMetaHTML(rec) {
   if (isGeneralPerf(rec)) return rec.result ? `<div class="mt-1.5">${testResultChip(rec.result)}</div>` : "";
   return `<div class="text-xs text-slate-600 mt-1">匝數 <b>${esc(rec.turns) || "—"}</b> ｜ 螺旋槳 <b>${esc(rec.prop) || "—"}</b> ｜ 電調 <b>${esc(rec.esc) || "—"}</b></div>`;
 }
+// Excel 合併的儲存格複製過來只有第一格有值、下面是空白：最左邊這種欄位（例如匝數、螺旋槳、電調）畫成合併儲存格。
+// 回傳 span[列][欄]：>0 = 往下合併幾列，0 = 被上面合併掉不畫，undefined = 一般儲存格
+function perfMergeSpans(rows) {
+  const span = rows.map(() => []);
+  const width = Math.max(0, ...rows.map(r => r.length));
+  let prevStarts = null;   // 前一欄每一段的起點：這一欄的合併不能跨過前一欄的分段
+  for (let j = 0; j < width; j++) {
+    const col = rows.map(r => String(r[j] ?? "").trim());
+    if (!col[0] || !col.some(v => !v)) break;   // 第一格空白、或整欄都有值 → 不是合併欄，後面也不合併
+    const starts = col.map((v, i) => i === 0 || !!v || (prevStarts && prevStarts[i]));
+    for (let i = 0; i < rows.length; i++) {
+      if (!starts[i]) { span[i][j] = 0; continue; }
+      let n = 1;
+      while (i + n < rows.length && !starts[i + n]) n++;
+      span[i][j] = n;
+    }
+    prevStarts = starts;
+  }
+  return span;
+}
 function perfTableHTML(rec) {
   if (!(rec.rows || []).length) return "";
+  const span = isGeneralPerf(rec) ? perfMergeSpans(rec.rows) : rec.rows.map(() => []);
+  const cellAt = (r, i, j) => {
+    const s = span[i][j];
+    if (s === 0) return "";
+    const td = perfCellHTML(r[j]);
+    return s > 1 ? td.replace("<td class=\"", `<td rowspan="${s}" class="align-middle bg-white border-r `) : td;
+  };
   return `<div class="overflow-x-auto">
         <table class="text-xs w-full">
           <thead class="bg-slate-700 text-white">${perfHeadHTML(rec)}</thead>
-          <tbody>${rec.rows.map(r => `<tr class="border-b last:border-0 hover:bg-slate-50">${r.map(perfCellHTML).join("")}</tr>`).join("")}</tbody>
+          <tbody>${rec.rows.map((r, i) => `<tr class="border-b last:border-0 hover:bg-slate-50">${r.map((v, j) => cellAt(r, i, j)).join("")}</tr>`).join("")}</tbody>
         </table>
       </div>`;
 }
@@ -1626,7 +1653,7 @@ function exportProjectCSV(p) {
   downloadFile(`${p.name}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
 }
 
-// 單一型號的 CSV：上面是型號資料，下面每個步驟（含子步驟）一列：狀態、負責人、開始、結束、逾期天數；有 PCB 列一起匯出
+// 單一型號的 CSV：上面是型號資料，下面每個步驟（含子步驟）一列：狀態、負責人、開始、結束、逾期天數；最後是測試結果與數據；有 PCB 列一起匯出
 function exportItemCSV(p, it) {
   const m = parentOf(p, it), rows = [m, escRowOf(p, m)].filter(Boolean);
   const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
@@ -1650,6 +1677,18 @@ function exportItemCSV(p, it) {
       out.push([rowLabel(p, r), phase(s), s.name, sub.name, r.statuses[id] || "待處理", effectiveOwner(r, id), sc.start, sc.end, days(sc.start, sc.end), l || ""]);
     });
   }));
+  // 測試結果：先列一張總表，再逐筆附上測試數據（合併的儲存格在 CSV 裡保持空白）
+  const recs = rows.flatMap(r => (r.perfRecords || []).map(rec => ({ r, rec })));
+  if (recs.length) {
+    out.push([], ["測試結果"], ["部件", "對應測試", "名稱", "測試結果", "測試日期", "送樣次數", "說明"]);
+    recs.forEach(({ r, rec }) => out.push([rowLabel(p, r), rec.round || "", rec.title, isGeneralPerf(rec) ? rec.result || "" : "拉力測試", rec.date || "", rec.delivery ? `第${rec.delivery}次` : "", rec.note || ""]));
+    recs.forEach(({ r, rec }) => {
+      if (!(rec.rows || []).length) return;
+      out.push([], [`測試數據：${rowLabel(p, r)} ${rec.round || ""} ${rec.title}`.replace(/\s+/g, " ")]);
+      if (!isGeneralPerf(rec)) out.push(["匝數", rec.turns || "", "螺旋槳", rec.prop || "", "電調", rec.esc || ""]);
+      out.push(isGeneralPerf(rec) ? rec.cols : PERF_COLS.map(c => `${c.label} (${c.unit})`), ...rec.rows);
+    });
+  }
   const csv = "\ufeff" + out.map(r => r.map(cell).join(",")).join("\r\n");
   downloadFile(`${p.name}_${m.model}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
 }
