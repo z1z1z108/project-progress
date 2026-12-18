@@ -1759,7 +1759,7 @@ function ownerSummary(p, it) {
 const csvCell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
 function csvText(rows) { return "\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n"); }
 function csvStepCell(p, it, s) {
-  if (!rowHasStep(p, it, s)) return "";
+  if (!rowHasStep(p, it, s) || it.statuses[s.id] === "不適用") return "";   // 不適用的步驟不寫
   const v = it.statuses[s.id] || "待處理", subs = stepSubs(it, s), late = stepOverdueDays(it, s);
   const sv = subs.map(sub => it.statuses[subKey(s, sub)] || "待處理");
   return [v, subs.length ? `子步驟 ${sv.filter(x => x === "已完成").length}/${sv.filter(x => x !== "不適用").length}` : "", late ? `逾期 ${late} 天` : ""].filter(Boolean).join(" ");
@@ -1778,7 +1778,8 @@ function changeLogRows(p) {
 }
 function exportProjectCSV(p) {
   const counts = phaseCounts(p);
-  const csvCols = groupColumns(p, p.items, Math.max(1, ...p.items.map(it => deliveryNo(parentOf(p, it)))));
+  // 每個型號都不適用（或沒有）的步驟，整欄不列
+  const csvCols = groupColumns(p, p.items, Math.max(1, ...p.items.map(it => deliveryNo(parentOf(p, it))))).filter(s => p.items.some(it => csvStepCell(p, it, s)));
   const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", "交期逾期天數", "預計完成", "目前狀態", ...csvCols.map(s => s.name),
     "完成度", "目前總體階段", "下一步", "逾期步驟", "設計變更部位", "測試結果", "最新交付 / 客戶反饋", "步驟負責人", "詳細備註"];
   const rows = p.items.map(it => {
@@ -1826,11 +1827,12 @@ function exportItemCSV(p, it) {
   out.push([], ["步驟"], ["部件", "階段", "步驟", "子步驟", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數", "設計變更部位"]);
   rows.forEach(r => rowSteps(p, r).filter(s => rowHasStep(p, r, s)).forEach(s => {
     const subs = stepSubs(r, s);
-    if (r.statuses[s.id] === "不適用" && !subs.length && !changePartsOf(m, s.id)) return;
+    if (r.statuses[s.id] === "不適用") return;   // 不適用的步驟不寫
     const { start, end } = stepSchedule(r, s.id), late = stepOverdueDays(r, s);
     out.push([rowLabel(p, r), phase(s), s.name, "", r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || "", isChangeStep(p, s) ? changePartsText(m, s) : ""]);
     subs.forEach(sub => {
       const id = subKey(s, sub), sc2 = stepSchedule(r, id), l = stepOverdueDays(r, { id });
+      if (r.statuses[id] === "不適用") return;
       out.push([rowLabel(p, r), phase(s), s.name, sub.name, r.statuses[id] || "待處理", effectiveOwner(r, id), sc2.start, sc2.end, days(sc2.start, sc2.end), l || "", ""]);
     });
   }));
