@@ -470,8 +470,8 @@ function renderSalesGantt(p, m) {
       const at = r.end ? x(isoToDay(r.end)) + W + 6 : 6;
       bar += `<div class="absolute top-1/2 -translate-y-1/2 z-[6] flex gap-1 whitespace-nowrap" style="left:${at}px">${r.perf.map(rec => `<a href="#perf-${rec.id}" class="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] hover:bg-emerald-100" title="${esc(rec.title)}：${esc(perfSummaryOf(rec).join("、"))}">📈 ${esc(perfSummaryOf(rec)[0] || rec.title)}</a>`).join("")}</div>`;
     }
-    return `<div class="flex border-b h-9">
-      <div class="${LW} shrink-0 sticky left-0 z-20 bg-white px-3 flex items-center text-sm truncate ${r.sub ? "pl-6 text-slate-500 text-xs" : r.group ? "font-semibold" : ""}" title="${esc(r.label)}"><div class="min-w-0"><div class="truncate leading-tight">${r.sub ? "└ " : ""}${esc(r.label)}</div>${r.owner ? `<div class="truncate text-[10px] leading-tight font-normal text-slate-500" title="負責人：${esc(r.owner)}">👤 ${esc(r.owner)}</div>` : ""}</div>${r.perf && r.perf.length ? `<a href="#perf-${r.perf[0].id}" class="ml-1 text-emerald-600" title="有測試結果，點一下看完整數據">📈</a>` : ""}${!r.start ? `<span class="ml-auto pl-1 shrink-0 text-[10px] text-slate-300">未排程</span>` : ""}</div>
+    return `<div class="flex border-b min-h-[2.25rem]">
+      <div class="${LW} shrink-0 sticky left-0 z-20 bg-white px-3 py-1 flex items-center text-sm ${r.sub ? "pl-6 text-slate-500 text-xs" : r.group ? "font-semibold" : ""}" title="${esc(r.label)}"><div class="min-w-0"><div class="break-words leading-tight">${r.sub ? "└ " : ""}${esc(r.label)}</div>${r.owner ? `<div class="truncate text-[10px] leading-tight font-normal text-slate-500" title="負責人：${esc(r.owner)}">👤 ${esc(r.owner)}</div>` : ""}</div>${r.perf && r.perf.length ? `<a href="#perf-${r.perf[0].id}" class="ml-1 text-emerald-600" title="有測試結果，點一下看完整數據">📈</a>` : ""}${!r.start ? `<span class="ml-auto pl-1 shrink-0 text-[10px] text-slate-300">未排程</span>` : ""}</div>
       <div class="relative shrink-0" style="width:${width}px">${bar}</div></div>`;
   };
   return `

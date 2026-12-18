@@ -46,7 +46,7 @@ function deliveryOrdinal(k) { return `第${CN_NUM[k] || k}次`; }
 function repeatColumns(p, k, m) {
   const out = [];
   for (let j = 1; j <= m; j++) p.repeatSteps.forEach(t => out.push({
-    id: repeatStepId(k, j, t.id), name: `${deliveryOrdinal(k)}送樣後${t.name}${j > 1 ? j : ""}`, phase: t.phase, esc: false, cycle: null, repeat: { k, j, tpl: t.id },
+    id: repeatStepId(k, j, t.id), name: `${deliveryOrdinal(k - 1)}送樣後${t.name}${j > 1 ? j : ""}`, phase: t.phase, esc: false, cycle: null, repeat: { k, j, tpl: t.id },
   }));
   // 這一次送樣的樣品交付（不分輪，一次送樣一個）
   if (m > 0) out.push({ id: repeatDeliverId(k), name: `${deliveryOrdinal(k)}樣品交付`, phase: "deliver", esc: false, cycle: null, repeat: { k, j: 1, deliver: true } });
@@ -569,7 +569,7 @@ function itemsTable(p, rows, key) {
           <th class="${th}">部件</th>
           <th class="${th}">數量</th>
           <th class="${th}">預計交期</th>
-          ${steps.map(s => `<th class="${th} ${s.repeat ? "bg-orange-800/60" : s.esc ? "bg-fuchsia-900/40" : ""}" title="${s.repeat ? `第 ${s.repeat.k} 次送樣` : esc(PHASES.find(x => x.key === s.phase)?.label || "")}">${esc(s.name)}</th>`).join("")}
+          ${steps.map(s => `<th class="px-2 py-2 font-medium whitespace-normal break-words leading-tight min-w-[6rem] max-w-[7rem] ${s.repeat ? "bg-orange-800/60" : s.esc ? "bg-fuchsia-900/40" : ""}" title="${s.repeat ? `第 ${s.repeat.k} 次送樣` : esc(PHASES.find(x => x.key === s.phase)?.label || "")}">${esc(s.name)}</th>`).join("")}
           <th class="${th} min-w-[120px]">完成度</th>
           <th class="${th}">目前階段</th>
           <th class="${th} min-w-[240px]">詳細備註</th>
@@ -727,7 +727,7 @@ function renderStepList(p, key) {
       <h3 class="font-semibold text-slate-800">${repeat ? "🔁 再次送樣步驟（第 2 次送樣起，每一輪）" : "① 首次送樣步驟（第 1 次送樣）"}</h3>
       <span class="text-xs text-slate-500">目前 ${used} 款${repeat ? "在再次送樣" : "使用"}</span>
     </div>
-    ${repeat ? `<p class="text-xs text-slate-500 mb-3">每次再次送樣會接在首次送樣步驟後面，欄位名稱會標上第幾次，例如「第二次送樣後設計變更」「第二次送樣後樣品測試」，最後接「第二次樣品交付」；同一次送樣跑第 2 輪時會變成「第二次送樣後設計變更2」。</p>` : ""}
+    ${repeat ? `<p class="text-xs text-slate-500 mb-3">每次再次送樣會接在首次送樣步驟後面，欄位名稱會標上第幾次，順序是「第一次樣品交付 → 第一次送樣後設計變更 → 第一次送樣後樣品測試 → 第二次樣品交付」，以此類推；同一次送樣跑第 2 輪時會變成「第一次送樣後設計變更2」。</p>` : ""}
     <table class="text-sm w-full">
       <thead class="text-xs text-slate-500 border-b"><tr><th class="text-left py-2">順序</th><th class="text-left">步驟名稱</th><th class="text-left">階段</th><th class="text-left">${repeat ? "" : "所屬項目"}</th><th></th></tr></thead>
       <tbody>
@@ -837,14 +837,14 @@ function renderItemDetail() {
   const ownerInput = r => ownerSelect(p, it, r.s.id, r.s.name, "border rounded px-1 py-1 text-xs w-24 bg-white");
   const leftRows = rows.map(r => r.hasSubs ? `
     <div class="flex items-center gap-2 px-3 border-b bg-slate-50" style="height:${GANTT_ROW_H}px">
-      <div class="w-28 text-sm font-semibold truncate" title="${esc(r.s.name)}（狀態與日期由子步驟彙總）">▾ ${esc(r.s.name)}</div>
+      <div class="w-28 text-sm font-semibold break-words leading-tight max-h-full overflow-hidden" title="${esc(r.s.name)}（狀態與日期由子步驟彙總）">▾ ${esc(r.s.name)}</div>
       <span class="w-20 rounded px-1 py-1 text-xs text-center ${STEP_STATUS_CLASS[r.status]}" title="由子步驟彙總">${esc(r.status)}</span>
       ${ownerInput(r)}
       <div class="text-xs text-slate-500 w-32 leading-5">${r.start ? `${r.start}<br>${r.end || ""}` : "排子步驟日期"}</div>
       <span class="w-9 text-right text-xs text-slate-500">${r.sd !== null && r.ed !== null ? `${r.ed - r.sd + 1} 天` : ""}</span>
     </div>` : `
     <div class="flex items-center gap-2 px-3 border-b" style="height:${GANTT_ROW_H}px">
-      <div class="w-28 text-sm ${r.sub ? "text-slate-600 pl-3" : "font-medium"} truncate" title="${esc(r.s.name)}${r.parallel ? "（與前一項同時進行）" : ""}">${r.sub ? (r.parallel ? "∥ " : "└ ") : ""}${esc(r.s.name)}</div>
+      <div class="w-28 text-sm ${r.sub ? "text-slate-600 pl-3" : "font-medium"} break-words leading-tight max-h-full overflow-hidden" title="${esc(r.s.name)}${r.parallel ? "（與前一項同時進行）" : ""}">${r.sub ? (r.parallel ? "∥ " : "└ ") : ""}${esc(r.s.name)}</div>
       <select data-change="status" data-item="${it.id}" data-step="${r.s.id}" class="status-select w-20 rounded px-1 py-1 text-xs ${STEP_STATUS_CLASS[r.status]}">${STEP_STATUSES.map(o => `<option ${o === r.status ? "selected" : ""}>${o}</option>`).join("")}</select>
       ${ownerInput(r)}
       <div class="flex flex-col gap-0.5">
@@ -1112,7 +1112,7 @@ function nextDeliveryForm(p, it) {
     fields: [
       { key: "rounds", label: `這次要跑幾輪（每輪 = ${p.repeatSteps.map(t => t.name).join("＋")}${esc0 ? "；馬達與 PCB 一起" : ""}）`, type: "number", value: 1 },
       { key: "change", label: `這次需要設計變更的部分（可複選；都不勾 = 不做「${p.repeatSteps.filter(isChangeTpl).map(t => t.name).join("、") || "設計變更"}」，樣品測試照做）`, type: "checkboxes", full: true,
-        options: CHANGE_PARTS.map(x => [x, x]), value: ["機構"] },
+        options: changePartOptions(it).map(x => [x, x]), value: ["機構"] },
       { key: "info", label: `會在原本步驟後面新增：${names}…${d.requests ? `｜客戶要求：${d.requests.replace(/\s+/g, " ")}` : ""}`, type: "hidden-note", full: true },
     ],
     onSave: this_onSave,
@@ -1149,6 +1149,8 @@ function pairedTestIds(p, s) {
   return p.repeatSteps.filter(t => !isChangeTpl(t)).map(t => repeatStepId(s.repeat.k, s.repeat.j, t.id));
 }
 function changeRowsOf(p, m) { return [m, escRowOf(p, m)].filter(Boolean); }
+// 可以選的部位：配置有 PCB 才有 PCB硬體、韌體；純馬達（或沒有 PCB 的型號）只有機構
+function changePartOptions(m) { return configList(m.config).includes("PCB") ? CHANGE_PARTS : ["機構"]; }
 function changeNeeds(p, m, row, parts) {
   if (!escRowOf(p, m)) return parts.length > 0;
   return isEscRow(row) ? parts.some(x => x !== "機構") : parts.includes("機構");
@@ -1189,7 +1191,7 @@ function changePartsAfterTest(p, it, round, result) {
     okLabel: "設定",
     cancelLabel: "不需要",
     fields: [
-      { key: "parts", label: `勾選要設計變更的部分（可複選），會設定「${cycleStepName(r + 1, "change")}」與 T${r + 1} 樣品測試`, type: "checkboxes", full: true, options: CHANGE_PARTS.map(x => [x, x]), value: [] },
+      { key: "parts", label: `勾選要設計變更的部分${changePartOptions(m).length > 1 ? "（可複選）" : ""}，會設定「${cycleStepName(r + 1, "change")}」與 T${r + 1} 樣品測試`, type: "checkboxes", full: true, options: changePartOptions(m).map(x => [x, x]), value: [] },
     ],
     onSave: v => {
       if (!v.parts.length) return;
@@ -1213,7 +1215,7 @@ function renderChangePartsCard(p, it) {
         const parts = changePartsOf(m, s.id);
         return `<div class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
           <div class="w-48 text-sm font-medium text-slate-700">${esc(changeStepLabel(s))}</div>
-          <div class="flex flex-wrap gap-3">${CHANGE_PARTS.map(x => edit
+          <div class="flex flex-wrap gap-3">${changePartOptions(m).map(x => edit
             ? `<label class="flex items-center gap-1 text-sm cursor-pointer"><input type="checkbox" data-change="change-part" data-step="${s.id}" data-part="${x}" ${parts && parts.includes(x) ? "checked" : ""}> ${x}</label>`
             : `<span class="text-sm ${parts && parts.includes(x) ? "text-slate-800 font-medium" : "text-slate-300"}">${parts && parts.includes(x) ? "☑" : "☐"} ${x}</span>`).join("")}</div>
           <div class="text-xs text-slate-500">${parts ? "" : "尚未指定｜"}${rows.filter(r => rowHasStep(p, r, s)).map(r => `${esc(rowLabel(p, r))}：${esc(r.statuses[s.id] || "待處理")}`).join("　")}</div>
@@ -1553,7 +1555,7 @@ function renderHelp() {
     <section><h3 class="font-semibold mb-1">2. 新增型號並更新進度</h3><ul>${li("在「📊 進度主表」按「新增型號」，填型號、規格、配置、數量與交期。")}${li("用手機看時，每個型號是一張卡片：色塊是每個步驟的狀態，點一下展開就能改。")}${li("直接點表格裡的狀態（待處理 / 進行中 / 已完成 / 不適用）即可修改，完成度與目前階段會自動更新。")}${li("配置需求可以複選（馬達、減速系統、PCB、機構設計），預設是建立專案時勾的項目；沒勾的項目，它的步驟會設為不適用。PCB 和其他項目一起勾時，表格會多一列 PCB：主列追蹤其他項目的步驟，PCB 列追蹤 PCB 步驟；兩列都有自己的測試驗證（T0、設計變更、T1…）與交付。每個步驟屬於哪個項目，可以在「⚙ 步驟設定」的「所屬項目」修改。")}${li("PCB 列的規格、數量、交期跟著馬達列；取消勾選 PCB 會移除 PCB 列（已有進度會先確認）。")}${li("「目前階段」預設自動判斷；若想寫自訂文字（例如：樣品已首交 / 客戶驗證），在編輯型號時填入。")}</ul></section>
     <section><h3 class="font-semibold mb-1">3. 型號明細與甘特圖</h3><ul>${li("在進度主表點型號名稱，進入該型號的明細頁。")}${li("每個步驟可填開始／結束日期，右側甘特圖即時顯示；按「快速排程」可依步驟順序一次排好（指定開始日與每步驟天數）。")}${li("用手機看時，甘特圖會縮放到螢幕寬度，不用左右捲動；點步驟可以展開修改日期、狀態和負責人，按「近期 5 週」只看前 1 週到後 4 週和逾期的步驟。")}${li("每個步驟和子步驟都可以選「負責人」，名單是所有專案填過的名字，沒有的話選「＋ 輸入新名字…」；子步驟沒填就沿用所屬步驟的負責人。主表、逾期清單、CSV 和一般登入的甘特圖都會顯示。")}${li("紅色直線為今天；交期若填成明確日期（例如 2026-12-15），會以橘色虛線標示；未完成且已過結束日的步驟以紅色顯示為逾期。")}${li("步驟可以有子步驟（例如馬達的樣品製作：磁鐵採購、矽鋼片採購、機構加工、定子繞線、定子焊接；PCB樣品製作：外殼製作、打版、料件採購、電路焊接），在「步驟設定」按「＋子步驟」新增、點名稱改名、✕ 刪除；按 ∥ 可設為「與前一項同時進行」（例如矽鋼片採購與磁鐵採購），快速排程會給同一段日期。有子步驟的步驟在型號頁逐項填狀態與日期，步驟本身的狀態與日期自動彙總；主表顯示彙總狀態與子步驟完成數。")}${li("步驟排了開始日期後，到了那一天狀態會自動從「待處理」改成「進行中」（每天打開程式或操作時檢查）；若之後手動改回待處理，不會再被自動改，除非重新修改開始日期。")}${li("進度主表上方會列出所有逾期項目（步驟已過預計完成日、或預計交期已過仍未完成），點一下可進入該型號；表格中逾期的步驟會加紅框並標示逾期天數。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4. 測試驗證次數（每款可以不同）</h3><ul>${li("預設 2 次 = T0、T1；每多一次 = 多一組「設計變更N」＋「TN樣品測試」。")}${li("馬達與 PCB 的測試次數分開計算。")}${li("在進度主表點型號（或 PCB 列）進入型號頁，用「測試驗證次數」旁的 －／＋ 調整，或在型號頁按「編輯型號」直接填次數；其他型號多出的欄位顯示「不適用」，完成度不受影響。")}${li("減少次數時若該輪已有進度會先確認；沒有任何型號使用的輪次欄位會自動移除。")}</ul></section>
-    <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如「第二次送樣後設計變更」「第二次送樣後樣品測試」，最後是「第二次樣品交付」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 PCB 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
+    <section><h3 class="font-semibold mb-1">4-1. 交付與客戶反饋（多次送樣）</h3><ul>${li("樣品交付後，在馬達型號頁「📦 交付與客戶反饋」按「記錄交付／反饋」，填交付日期、數量、交付內容、客戶反饋與要求修改；交付步驟會自動標成已完成。")}${li("客戶要求修改時按「🔁 開始下一次送樣」，會在原本步驟後面接上「再次送樣步驟」（預設：設計變更、樣品測試），欄位名稱標上第幾次，例如第一次樣品交付後接「第一次送樣後設計變更」「第一次送樣後樣品測試」「第二次樣品交付」；預設跑 1 輪，可在型號頁用 －／＋ 增加。")}${li("馬達與 PCB 一起交付、一起再次送樣：交付步驟的狀態與日期兩列同步，再次送樣的輪數也一起；開始送樣時勾選這次哪個部件需要設計變更，沒勾的那一列設計變更設為不適用，樣品測試照做。")}${li("甘特圖與第 2 次以上的表格會顯示所有做過的步驟（首次送樣的步驟＋每次再次送樣的步驟）。再次送樣步驟可在專案頁「⚙ 步驟設定」修改。")}${li("進度主表的型號下方會標示「第 N 次送樣」；送樣測試記錄也可以標記屬於第幾次送樣。")}</ul></section>
     <section><h3 class="font-semibold mb-1">4-2. 產品參數與送樣測試記錄</h3><ul>${li("馬達型號頁的「⚙ 產品參數」可記錄槽數、極數、匝數、KV 值、電壓與其他參數。")}${li("「📈 測試結果與記錄」按「記錄測試結果」，選對應的測試（T0、T1…）和結果（通過／有條件通過／未通過／待判定），測試數據可以從 Excel 複製任何表格貼上（第一列當欄位名稱），也可以只寫說明；結果會顯示在型號頁「測試驗證次數」旁邊。PCB 列也可以記錄自己的測試結果。")}${li("馬達的拉力測試表按「拉力測試數據」，在 Excel 選取整張拉力測試表（可含標題列、匝數／螺旋槳／電調欄）複製後貼上，系統會自動拆成油門、電壓、電流、轉速、拉力、扭矩、功率、效率、力效各欄，並算出最大拉力、最大電流與最大功率。")}${li("每筆記錄可指定對應的測試（T0、T1…），之後可編輯或刪除。")}</ul></section>
     <section><h3 class="font-semibold mb-1">5. 進度計算方式</h3><ul>${li("每款完成度 = 已完成步驟數 ÷ 適用步驟數（不適用不計入，進行中算未完成）。")}${li("全案平均完成度 = 各列（馬達列、PCB 列）完成度的平均。")}${li("目前階段 = 第一個尚未完成步驟所屬的階段（設計規劃 / 樣品製作 / 測試驗證 / 樣品交付）。")}</ul></section>
     <section><h3 class="font-semibold mb-1">6. 備份</h3><ul>${li("到「💾 資料備份」匯出 JSON 備份或匯入還原；專案頁可匯出進度主表 CSV（可用 Excel / Google 試算表開啟）。")}</ul></section>
@@ -1999,7 +2001,7 @@ const CHANGES = {
     const s = rowSteps(p, m).find(x => x.id === el.dataset.step);
     if (!s) return;
     const cur = changePartsOf(m, s.id) || [];
-    const parts = CHANGE_PARTS.filter(x => x === el.dataset.part ? el.checked : cur.includes(x));
+    const parts = changePartOptions(m).filter(x => x === el.dataset.part ? el.checked : cur.includes(x));
     if (changePartsLoss(p, m, s, parts).length) el.checked = !el.checked;   // 先還原勾選，確認後才改
     setChangeParts(p, m, s, parts);
   },
