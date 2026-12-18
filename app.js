@@ -159,12 +159,14 @@ const OWNER_NEW = " +";   // 名字會去掉前後空白，不會和這個值重
 function ownerSelect(p, it, id, stepName, cls) {
   const cur = stepOwner(it, id), inherited = id.includes("~") ? stepOwner(it, id.split("~")[0]) : "";
   const here = projectOwners(p), others = [...new Set(db.projects.filter(x => x !== p).flatMap(projectOwners))].filter(n => !here.includes(n));
+  const team = (cloud ? cloudPeople().map(x => x.name) : []).filter(n => !here.includes(n) && !others.includes(n));   // 同事名單裡的名字
   const opt = n => `<option value="${esc(n)}" ${n === cur ? "selected" : ""}>${esc(n)}</option>`;
   return `<select data-change="owner" data-step="${id}" aria-label="${esc(stepName)} 負責人" title="${esc(cur || (inherited ? `沒填，沿用步驟負責人：${inherited}` : "選擇負責人"))}" class="${cls} ${cur ? "" : "text-slate-400"}">
     <option value="">${inherited ? `沿用：${esc(inherited)}` : "未指定"}</option>
     <option value="${OWNER_NEW}">＋ 輸入新名字…</option>
     ${here.length ? `<optgroup label="這個專案">${here.map(opt).join("")}</optgroup>` : ""}
     ${others.length ? `<optgroup label="其他專案">${others.map(opt).join("")}</optgroup>` : ""}
+    ${team.length ? `<optgroup label="同事名單">${team.map(opt).join("")}</optgroup>` : ""}
   </select>`;
 }
 function stepSchedule(item, stepId) { return (item.schedule || {})[stepId] || {}; }
@@ -1772,7 +1774,7 @@ function changePartsSummary(p, m) { return activeChangeSteps(p, m).map(s => `${c
 function changeLogRows(p) {
   const log = p.changeLog || [];
   const days = [...new Set(log.map(e => e.t.slice(0, 10)))].sort().reverse();
-  return days.flatMap(d => groupDayLog(log.filter(e => e.t.startsWith(d))).map(e => [d, e.t.slice(11), e.by, e.text]));
+  return days.flatMap(d => groupDayLog(log.filter(e => e.t.startsWith(d))).map(e => [d, e.t.slice(11), logWho(e), e.text]));
 }
 function exportProjectCSV(p) {
   const counts = phaseCounts(p);

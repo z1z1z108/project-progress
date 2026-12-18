@@ -34,8 +34,9 @@ function recordChanges() {
     const cut = isoToDay(todayISO()) - LOG_KEEP_DAYS;
     p.changeLog = (p.changeLog || []).filter(e => isoToDay(e.t.slice(0, 10)) >= cut);
     const day = t.slice(0, 10);
+    const em = cloud ? cloud.email : "";
     lines.forEach(l => {
-      const e = { t, by, text: l.text, ...(l.item ? { item: l.item } : {}) };
+      const e = { t, by, ...(em ? { em } : {}), text: l.text, ...(l.item ? { item: l.item } : {}) };
       if (l.k) {
         // 同一天同一個步驟／欄位只留最後一次；「從…改成…」的「從」保留當天第一次改之前的值，改回原樣就整筆拿掉
         e.k = l.k;
@@ -169,6 +170,11 @@ function splitLogText(e) {
   const left = rest.slice(0, j), sp = left.lastIndexOf(" ");
   return { label, field: sp < 0 ? "" : left.slice(0, sp), a: left.slice(sp + 1), b: rest.slice(j + 3) };
 }
+// 修改人：有記帳號就用同事名單的名字；舊的記錄只有 Google 顯示名稱，是自己的話也換成名字
+function logWho(e) {
+  if (!cloud) return e.by;
+  return (e.em && personName(e.em)) || (!e.em && e.by === cloud.name && personName(cloud.email)) || e.by;
+}
 function groupDayLog(entries) {
   const groups = new Map(), rows = [];
   entries.forEach(e => {
@@ -180,14 +186,14 @@ function groupDayLog(entries) {
     if (s.plain) g.fields.set(s.field, { plain: true });
     else g.fields.set(s.field, { a: f && !f.plain ? f.a : s.a, b: s.b });
     if (g.row) rows.splice(rows.indexOf(g.row), 1);   // 移到最後一次修改的位置
-    g.row = { t: e.t, by: e.by, item: e.item || (g.row && g.row.item), group: g };
+    g.row = { t: e.t, by: e.by, em: e.em, item: e.item || (g.row && g.row.item), group: g };
     rows.push(g.row);
   });
   return rows.map(r => {
     if (!r.group) return r;
     const parts = [...r.group.fields.entries()].sort((x, y) => (x[0] === "" ? 0 : 1) - (y[0] === "" ? 0 : 1)).filter(([, v]) => v.plain || v.a !== v.b)   // 狀態放最前面
       .map(([field, v]) => v.plain ? field : `${field ? field + " " : ""}${v.a} → ${v.b}`);
-    return parts.length ? { t: r.t, by: r.by, item: r.item, text: `${r.group.label}：${parts.join("；")}` } : null;
+    return parts.length ? { t: r.t, by: r.by, em: r.em, item: r.item, text: `${r.group.label}：${parts.join("；")}` } : null;
   }).filter(Boolean).reverse();
 }
 
@@ -225,7 +231,7 @@ function renderChangeLog(p) {
         const text = esc(e.text);
         return `<li class="py-1.5 flex gap-2 sm:gap-3 items-baseline">
           <span class="text-xs text-slate-400 tabular-nums shrink-0">${esc(e.t.slice(11))}</span>
-          <span class="text-xs text-slate-500 shrink-0 max-w-[6rem] truncate" title="${esc(e.by)}">${esc(e.by) || "—"}</span>
+          <span class="text-xs text-slate-500 shrink-0 max-w-[6rem] truncate" title="${esc(logWho(e))}">${esc(logWho(e)) || "—"}</span>
           ${it ? `<button data-action="open-item" data-id="${it.id}" class="text-left text-slate-700 hover:text-blue-700 hover:underline min-w-0 break-words">${text}</button>` : `<span class="text-slate-700 min-w-0 break-words">${text}</span>`}
         </li>`;
       }).join("")}
