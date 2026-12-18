@@ -475,15 +475,29 @@ function renderCloudManagers() {
     </div>
   </div>`;
 }
+// 選人的欄位：有同事名單就用勾選，名單外的帳號另外輸入
+function cloudPickFields(current, emptyNote) {
+  const people = cloudPeople();
+  if (!people.length) return [{ key: "emails", label: `Google 帳號（多人用逗號分開；${emptyNote}）`, value: current.join(", "), full: true, placeholder: "name@gmail.com" }];
+  const inList = e => people.some(x => emailKey(x.email) === emailKey(e));
+  return [
+    { key: "picked", label: `從同事名單勾選（可複選；${emptyNote}）`, type: "checkboxes", full: true,
+      options: people.map(x => [x.email, `${x.name}（${x.email}）`]), value: people.filter(x => inEmails(current, x.email)).map(x => x.email) },
+    { key: "emails", label: "名單以外的 Google 帳號（選填，多人用逗號分開）", value: current.filter(e => !inList(e)).join(", "), full: true, placeholder: "name@gmail.com" },
+  ];
+}
+function cloudPickResult(v) {
+  const r = cloudEmailList([...(v.picked || []), v.emails || ""].join(","));
+  return r;
+}
 function cloudManagersForm(p) {
   openForm({
     title: `設定負責人：${p.name}`,
-    fields: [{ key: "emails", label: "負責人的 Google 帳號（多人用逗號分開；留空 = 沒有人能修改）", value: projectManagers(p.id).join(", "), full: true, placeholder: "name@gmail.com" }],
+    fields: cloudPickFields(projectManagers(p.id), "都不選 = 沒有人能修改"),
     onSave: v => {
-      const list = v.emails.split(/[\s,，、;；]+/).filter(Boolean);
-      const bad = list.find(x => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
-      if (bad) return `「${bad}」不是有效的 Google 帳號`;
-      const unique = list.filter((x, i) => list.findIndex(y => emailKey(y) === emailKey(x)) === i);
+      const r = cloudPickResult(v);
+      if (r.error) return r.error;
+      const unique = r.list;
       if (cloudHasChanges() && projectChanged(p) && !inEmails(unique, cloud.email)) return "這個專案還有你的修改沒存到雲端，請等儲存完再換負責人";
       cloud.accessDraft[p.id] = unique;
       cloudChanged();
@@ -522,9 +536,9 @@ function cloudPeopleForm() {
 function cloudCreatorsForm() {
   openForm({
     title: "可以新增專案的人",
-    fields: [{ key: "emails", label: "Google 帳號（多人用逗號分開；留空 = 只有你可以新增）。對方在 Google Drive 要是「編輯者」。", value: cloudCreators().join(", "), full: true, placeholder: "name@gmail.com" }],
+    fields: cloudPickFields(cloudCreators(), "都不選 = 只有你可以新增；對方在 Google Drive 要是「編輯者」"),
     onSave: v => {
-      const r = cloudEmailList(v.emails);
+      const r = cloudPickResult(v);
       if (r.error) return r.error;
       cloud.creatorsDraft = r.list;
       cloudChanged();
