@@ -276,6 +276,7 @@ function renderSalesItem() {
 
   ${renderSalesGantt(p, m)}
 
+  ${renderChangePartsCard(p, m)}
   ${salesPerfCard(p, m)}
 
   <div class="bg-white rounded-xl shadow-sm p-5 mb-4">

@@ -33,10 +33,12 @@ function currentUser() {
 function onProjectPage() { return view.page === "project" || view.page === "item"; }
 function canEdit() { return cloudMode() ? onProjectPage() && managesProject(currentProject()) : currentUser()?.role === "admin"; }
 function isSales() {
-  if (cloudMode()) return onProjectPage() ? !canEdit() : !isCloudOwner() && !managesAny();
+  if (cloudMode()) return onProjectPage() ? !canEdit() : !isCloudOwner() && !managesAny() && !isCreator();
   return currentUser()?.role === "sales";
 }
 function canAddProject() { return cloudMode() ? isCloudOwner() : canEdit(); }
+// 新增專案：管理員，或管理員指定的人
+function canCreateProject() { return cloudMode() ? isCreator() : canEdit(); }
 function setSession(id) {
   sessionUserId = id;
   try { id ? sessionStorage.setItem(SESSION_KEY, id) : sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* 存不了就只在這次開啟有效 */ }

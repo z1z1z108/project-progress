@@ -65,7 +65,7 @@ function stepNameMap(p) {
 }
 function logDate(d) { return d ? d.replace(/^\d{4}-0?(\d+)-0?(\d+)$/, "$1/$2") : "（空白）"; }
 function logRange(sc) { return sc && (sc.start || sc.end) ? `${logDate(sc.start || "")}–${logDate(sc.end || "")}`.replace("（空白）–", "？–").replace("–（空白）", "–？") : "（未排程）"; }
-function perfLabel(r) { return isGeneralPerf(r) ? `${r.round ? r.round + " " : ""}${r.title || "測試結果"}` : "拉力測試數據"; }
+function perfLabel(r) { const t = r.title || "測試結果"; return isGeneralPerf(r) ? `${r.round && !t.startsWith(r.round) ? r.round + " " : ""}${t}` : "拉力測試數據"; }
 
 function diffProject(a, b, live) {
   const out = [];
@@ -118,6 +118,11 @@ function diffProject(a, b, live) {
         const r0 = (o.repeatRounds || {})[k], r1 = (it.repeatRounds || {})[k];
         if (r0 !== undefined && r1 !== undefined && r0 !== r1 && +k <= d1) ft(`${name}：第 ${k} 次送樣輪數 `, r0, r1, link, `${link}|rr${k}`);
       });
+      const cp0 = o.changeParts || {}, cp1 = it.changeParts || {};
+      [...new Set([...Object.keys(cp0), ...Object.keys(cp1)])].filter(k => JSON.stringify(cp0[k] || null) !== JSON.stringify(cp1[k] || null)).forEach(k => {
+        const show = v => v ? v.join("、") || "不需要" : "（未指定）";
+        ft(`${name}・${names[k] || "設計變更"}：設計變更部位 `, show(cp0[k]), show(cp1[k]), link, `${link}|cp|${k}`);
+      });
     }
     // 測試結果
     const pr0 = o.perfRecords || [], pr1 = it.perfRecords || [];
@@ -144,7 +149,9 @@ function diffProject(a, b, live) {
     const ok = [...new Set([...Object.keys(ow0), ...Object.keys(ow1)])].filter(k => (ow0[k] || "") !== (ow1[k] || "") && names[k]);
     if (ok.length > 5) add(`${name}：${ok.length} 個步驟的負責人變更`, link);
     else ok.forEach(k => ft(`${name}・${names[k]}：負責人 `, ow0[k] || "（無）", ow1[k] || "（無）", link, `${it.id}|o|${k}`));
-    if (out.length === n0 && !isEscRow(it) && logStrip(o) !== logStrip(it)) add(`${name}：修改資料`, link, `${link}|misc`);
+    // 其他欄位（上面沒列到的）有改才記「修改資料」；新增步驟欄位時各型號自動補上的狀態不算
+    const rest = x => JSON.stringify(x, (k, v) => (["statuses", "schedule", "owners", "autoStarted", "repeatRounds", "perfRecords", "deliveries", "changeParts"].includes(k) ? undefined : v));
+    if (out.length === n0 && !isEscRow(it) && rest(o) !== rest(it)) add(`${name}：修改資料`, link, `${link}|misc`);
   });
   return out;
 }

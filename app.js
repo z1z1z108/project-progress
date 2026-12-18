@@ -77,6 +77,11 @@ function setRepeatCount(p, it, k, n) {
     });
     row.repeatRounds[k] = n;
   });
+  // 新增的輪：設計變更部位沿用第 1 輪
+  for (let j = 2; j <= n; j++) p.repeatSteps.filter(isChangeTpl).forEach(t => {
+    const first = (motor.changeParts || {})[repeatStepId(k, 1, t.id)], id = repeatStepId(k, j, t.id);
+    if (first && !(motor.changeParts || {})[id]) motor.changeParts[id] = [...first];
+  });
 }
 function changeRepeatCount(p, it, k, n) {
   if (n < 1) return;
@@ -349,7 +354,7 @@ function renderLayout() {
           ${db.projects.map(p => navItem("📁", `<div class="truncate">${esc(p.name)}</div><div class="text-xs text-slate-400">${pct(projectProgress(p))}</div>`,
             `data-action="open-project" data-id="${p.id}" title="${esc(p.name)}（${pct(projectProgress(p))}）"`, (view.page === "project" || view.page === "item") && view.projectId === p.id)).join("")
             || `<p class="${NAV_LABEL} pl-4 text-xs text-slate-500">尚無專案</p>`}
-          ${canAddProject() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
+          ${canCreateProject() ? navItem("＋", `<span class="text-slate-300">新增專案</span>`, `data-action="new-project" title="新增專案"`, false) : ""}
           <div class="border-t border-slate-700 my-2 mx-2"></div>
           ${(cloud ? cloud.owner || managesAny() : canEdit()) ? navItem("💾", "資料備份", `data-action="nav" data-page="backup" title="資料備份"`, view.page === "backup") : ""}
           ${canAddProject() ? navItem(cloud ? "👥" : "🔐", cloud ? "專案負責人" : "登入設定", `data-action="nav" data-page="accounts" title="${cloud ? "專案負責人" : "登入設定"}"`, view.page === "accounts") : ""}
@@ -411,7 +416,7 @@ function renderHome() {
     ${statCard("需求總量", `${all.reduce((s, p) => s + projectQty(p), 0)} pcs`)}
     ${statCard("平均完成度", pct(avg))}
   </div>
-  <div class="flex justify-end mb-4 ${canAddProject() ? "" : "hidden"}">
+  <div class="flex justify-end mb-4 ${canCreateProject() ? "" : "hidden"}">
     <button data-action="new-project" class="bg-slate-800 text-white rounded-xl px-4 py-2 text-sm font-medium hover:bg-slate-700">➕ 新增專案</button>
   </div>
   <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -484,15 +489,18 @@ function renderProject() {
   ${view.tab === "steps" ? renderSteps(p) : renderItems(p)}`;
 }
 
-function renderOverdue(p) {
+function projectOverdueList(p) {
   const list = [];
   p.items.forEach(it => {
     const name = `${it.model}${isEscRow(it) ? " PCB" : ""}`;
     itemOverdueSteps(p, it).forEach(r => list.push({ it, name, what: r.s.name, owner: effectiveOwner(it, r.s.id), end: r.end, days: r.days }));
     if (!isEscRow(it)) { const d = itemDueOverdueDays(p, it); if (d) list.push({ it, name, what: "預計交期", end: parseDueDate(itemInfo(p, it).due), days: d, due: true }); }
   });
+  return list.sort((a, b) => b.days - a.days);
+}
+function renderOverdue(p) {
+  const list = projectOverdueList(p);
   if (!list.length) return "";
-  list.sort((a, b) => b.days - a.days);
   const few = phoneGantt() && list.length > 4;   // 手機先列最久的 3 項，主表才不會被推到很下面
   const shown = few && !overdueAll ? list.slice(0, 3) : list;
   return `
@@ -915,6 +923,7 @@ function renderItemDetail() {
       <span class="text-xs text-slate-500">${Array.from({ length: Math.max(0, itemTestCount(p, it)) }, (_, i) => `${i === 0 ? "" : `${cycleStepName(i, "change")} → `}T${i}${testResultChip(roundResult(it, `T${i}`), "ml-0.5 !px-1.5 !text-[11px]")}`).join(" → ") || "無"}</span>`}
     </div>
   </div>
+  ${renderChangePartsCard(p, it)}
   ${escRow ? "" : renderParamsCard(it)}
 
   <div class="bg-white rounded-xl shadow-sm ${phone ? "p-3" : "p-5"}">
@@ -1078,6 +1087,7 @@ function cancelDelivery(p, it) {
       if (row.repeatRounds) delete row.repeatRounds[k];
     });
     it.deliveries = (it.deliveries || []).filter(d => d.no !== k);
+    if (it.changeParts) Object.keys(it.changeParts).filter(id => id.startsWith(prefix)).forEach(id => delete it.changeParts[id]);
     const prev = deliveryOf(it, k - 1);
     if (prev) delete prev.history;   // 開始第 k 次時拍的快照，取消後不再需要
     (it.perfRecords || []).forEach(r => { if (r.delivery === k) r.delivery = null; });
@@ -1097,8 +1107,8 @@ function nextDeliveryForm(p, it) {
     okLabel: `開始第 ${k} 次送樣`,
     fields: [
       { key: "rounds", label: `這次要跑幾輪（每輪 = ${p.repeatSteps.map(t => t.name).join("＋")}${esc0 ? "；馬達與 PCB 一起" : ""}）`, type: "number", value: 1 },
-      { key: "change", label: `這次需要設計變更的部件（沒勾的不做「${p.repeatSteps.filter(isChangeTpl).map(t => t.name).join("、") || "設計變更"}」，樣品測試照做）`, type: "checkboxes", full: true,
-        options: [["motor", "馬達"], ...(esc0 ? [["esc", "PCB"]] : [])], value: ["motor"] },
+      { key: "change", label: `這次需要設計變更的部分（可複選；都不勾 = 不做「${p.repeatSteps.filter(isChangeTpl).map(t => t.name).join("、") || "設計變更"}」，樣品測試照做）`, type: "checkboxes", full: true,
+        options: CHANGE_PARTS.map(x => [x, x]), value: ["機構"] },
       { key: "info", label: `會在原本步驟後面新增：${names}…${d.requests ? `｜客戶要求：${d.requests.replace(/\s+/g, " ")}` : ""}`, type: "hidden-note", full: true },
     ],
     onSave: this_onSave,
@@ -1113,12 +1123,100 @@ function nextDeliveryForm(p, it) {
       d.history = { motor: snapshotRow(p, it), esc: esc0 ? snapshotRow(p, esc0) : null };
       it.deliveryNo = k;
       setRepeatCount(p, it, k, n);   // 馬達與 PCB 一起
-      [["motor", it], ["esc", esc0]].forEach(([key, row]) => {
-        if (!row || v.change.includes(key)) return;
-        for (let j = 1; j <= n; j++) p.repeatSteps.filter(isChangeTpl).forEach(t => { row.statuses[repeatStepId(k, j, t.id)] = "不適用"; });
-      });
+      repeatColumns(p, k, n).filter(s => isChangeStep(p, s)).forEach(s => applyChangeParts(p, it, s, v.change));
       commit();
   }
+}
+
+// ---- 設計變更部位（機構／PCB硬體／韌體，可複選） ----
+// 記在馬達列 it.changeParts[設計變更步驟id] = ["機構", "韌體"]。
+// 有 PCB 列時：機構 → 主體列的設計變更要做；PCB硬體或韌體 → PCB 列的設計變更要做；沒勾的那一列改成不適用。
+// 沒有 PCB 列時：任一部位有勾，主體列的設計變更就要做。
+const CHANGE_PARTS = ["機構", "PCB硬體", "韌體"];
+function isChangeStep(p, s) {
+  if (s.cycle) return s.cycle.kind === "change";
+  if (s.repeat) { const t = p.repeatSteps.find(x => x.id === s.repeat.tpl); return !!t && isChangeTpl(t); }
+  return false;
+}
+function changePartsOf(m, id) { return (m.changeParts || {})[id]; }
+// 同一輪的樣品測試步驟 id
+function pairedTestIds(p, s) {
+  if (s.cycle) return p.steps.filter(x => x.cycle && x.cycle.kind === "test" && x.cycle.round === s.cycle.round).map(x => x.id);
+  return p.repeatSteps.filter(t => !isChangeTpl(t)).map(t => repeatStepId(s.repeat.k, s.repeat.j, t.id));
+}
+function changeRowsOf(p, m) { return [m, escRowOf(p, m)].filter(Boolean); }
+function changeNeeds(p, m, row, parts) {
+  if (!escRowOf(p, m)) return parts.length > 0;
+  return isEscRow(row) ? parts.some(x => x !== "機構") : parts.includes("機構");
+}
+// 這個型號目前用得到的設計變更步驟：已指定部位，或這一輪（設計變更或樣品測試）有任一列在做
+function activeChangeSteps(p, m) {
+  const rows = changeRowsOf(p, m);
+  return rowSteps(p, m).filter(s => isChangeStep(p, s)).filter(s => changePartsOf(m, s.id) ||
+    rows.some(r => rowHasStep(p, r, s) && [s.id, ...pairedTestIds(p, s)].some(id => r.statuses[id] && r.statuses[id] !== "不適用")));
+}
+function changeStepLabel(s) { return s.cycle ? `${s.name}（T${s.cycle.round - 1} 之後）` : s.name; }
+// 改部位後會變成不適用、但已有進度的列
+function changePartsLoss(p, m, s, parts) {
+  return changeRowsOf(p, m).filter(r => rowHasStep(p, r, s) && !changeNeeds(p, m, r, parts) && ["進行中", "已完成"].includes(r.statuses[s.id])).map(r => rowLabel(p, r));
+}
+function applyChangeParts(p, m, s, parts) {
+  m.changeParts = m.changeParts || {};
+  m.changeParts[s.id] = [...parts];
+  changeRowsOf(p, m).forEach(row => {
+    if (!rowHasStep(p, row, s)) return;
+    if (changeNeeds(p, m, row, parts)) {
+      if (s.cycle && itemTestCount(p, row) < s.cycle.round + 1) setItemTestCount(p, row, s.cycle.round + 1);   // 這一輪還沒開：連同樣品測試一起加
+      if (row.statuses[s.id] === "不適用") row.statuses[s.id] = "待處理";
+    } else row.statuses[s.id] = "不適用";
+  });
+}
+function setChangeParts(p, m, s, parts) {
+  const lost = changePartsLoss(p, m, s, parts);
+  const run = () => { applyChangeParts(p, m, s, parts); commit(); };
+  if (lost.length) appConfirm(`「${s.name}」的 ${lost.join("、")} 已有進度，改了以後會變成不適用，確定嗎？`, run, { danger: true, okLabel: "確定修改" });
+  else run();
+}
+// 測試未通過後：選這次要設計變更的部位（下一輪設計變更＋樣品測試沒開的話會自動加上）
+function changePartsAfterTest(p, it, round, result) {
+  const m = parentOf(p, it), r = Number(round.slice(1));
+  openForm({
+    title: `${itemName(it)} ${round} ${result}：需要設計變更嗎？`,
+    okLabel: "設定",
+    cancelLabel: "不需要",
+    fields: [
+      { key: "parts", label: `勾選要設計變更的部分（可複選），會設定「${cycleStepName(r + 1, "change")}」與 T${r + 1} 樣品測試`, type: "checkboxes", full: true, options: CHANGE_PARTS.map(x => [x, x]), value: [] },
+    ],
+    onSave: v => {
+      if (!v.parts.length) return;
+      while (maxRound(p) < r + 1) createRound(p);
+      const s = roundSteps(p, r + 1).find(x => x.cycle.kind === "change");
+      if (s) setChangeParts(p, m, s, v.parts);
+    },
+  });
+}
+function changePartsText(m, s) { const parts = changePartsOf(m, s.id); return parts ? parts.join("、") || "不需要" : ""; }
+function renderChangePartsCard(p, it) {
+  const m = parentOf(p, it), steps = activeChangeSteps(p, m), rows = changeRowsOf(p, m);
+  if (!steps.length) return "";
+  const edit = canEdit();
+  return `
+  <div class="bg-white rounded-xl shadow-sm p-4 mb-4">
+    <h3 class="font-semibold text-slate-800 text-sm">🔧 設計變更部位</h3>
+    <p class="text-xs text-slate-500 mt-0.5">交付後或測試後需要設計變更時，勾選要改的部分（可複選）。${escRowOf(p, m) ? "機構 → 主體列要做設計變更；PCB硬體、韌體 → PCB 列要做；沒勾的那一列改成不適用。" : "都不勾 = 這一輪不用設計變更。"}</p>
+    <div class="divide-y mt-2">
+      ${steps.map(s => {
+        const parts = changePartsOf(m, s.id);
+        return `<div class="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
+          <div class="w-48 text-sm font-medium text-slate-700">${esc(changeStepLabel(s))}</div>
+          <div class="flex flex-wrap gap-3">${CHANGE_PARTS.map(x => edit
+            ? `<label class="flex items-center gap-1 text-sm cursor-pointer"><input type="checkbox" data-change="change-part" data-step="${s.id}" data-part="${x}" ${parts && parts.includes(x) ? "checked" : ""}> ${x}</label>`
+            : `<span class="text-sm ${parts && parts.includes(x) ? "text-slate-800 font-medium" : "text-slate-300"}">${parts && parts.includes(x) ? "☑" : "☐"} ${x}</span>`).join("")}</div>
+          <div class="text-xs text-slate-500">${parts ? "" : "尚未指定｜"}${rows.filter(r => rowHasStep(p, r, s)).map(r => `${esc(rowLabel(p, r))}：${esc(r.statuses[s.id] || "待處理")}`).join("　")}</div>
+        </div>`;
+      }).join("")}
+    </div>
+  </div>`;
 }
 
 // ---- 產品參數（馬達列） ----
@@ -1337,9 +1435,11 @@ function testResultForm(p, it, rec) {
         kind: "general", title: v.title || `${v.round || "其他"} 測試結果`, round: v.round, result: v.result, date: v.date,
         delivery: v.delivery ? Number(v.delivery) : null, cols, rows, note: v.note,
       };
+      const failed = !rec && /^T\d+$/.test(v.round) && ["未通過", "有條件通過"].includes(v.result);
       if (rec) Object.assign(rec, data);
       else (it.perfRecords = it.perfRecords || []).push({ id: uid("pf"), ...data });
       commit();
+      if (failed) changePartsAfterTest(p, it, v.round, v.result);
     },
   });
 }
@@ -1457,7 +1557,7 @@ function renderHelp() {
 }
 
 // ---- 表單對話框（新增 / 編輯用） ----
-function openForm({ title, fields, okLabel = "儲存", onSave }) {
+function openForm({ title, fields, okLabel = "儲存", cancelLabel = "取消", onSave }) {
   const overlay = document.createElement("div");
   overlay.className = "app-dialog fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40";
   const input = f => {
@@ -1486,7 +1586,7 @@ function openForm({ title, fields, okLabel = "儲存", onSave }) {
       </div>
       <p class="form-error text-rose-600 text-xs mt-3 hidden"></p>
       <div class="flex justify-end gap-2 mt-5">
-        <button type="button" class="cancel border rounded-lg px-4 py-2 text-sm hover:bg-slate-100">取消</button>
+        <button type="button" class="cancel border rounded-lg px-4 py-2 text-sm hover:bg-slate-100">${esc(cancelLabel)}</button>
         <button type="submit" class="rounded-lg px-4 py-2 text-sm font-medium text-white bg-slate-800 hover:bg-slate-700">${esc(okLabel)}</button>
       </div>
     </form>`;
@@ -1646,39 +1746,92 @@ function ownerSummary(p, it) {
   return rowSteps(p, it).flatMap(s => [[s.id, s.name], ...stepSubs(it, s).map(sub => [subKey(s, sub), `${s.name}・${sub.name}`])])
     .filter(([id]) => stepOwner(it, id) && it.statuses[id] !== "不適用").map(([id, name]) => `${name}：${stepOwner(it, id)}`).join("；");
 }
+// ---- CSV ----
+// 頁面上看得到的資訊都放進 CSV：專案摘要、進度主表（含逾期、下一步、設計變更部位、測試結果、交付反饋）、逾期項目、每日異動
+const csvCell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+function csvText(rows) { return "\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n"); }
+function csvStepCell(p, it, s) {
+  if (!rowHasStep(p, it, s)) return "";
+  const v = it.statuses[s.id] || "待處理", subs = stepSubs(it, s), late = stepOverdueDays(it, s);
+  const sv = subs.map(sub => it.statuses[subKey(s, sub)] || "待處理");
+  return [v, subs.length ? `子步驟 ${sv.filter(x => x === "已完成").length}/${sv.filter(x => x !== "不適用").length}` : "", late ? `逾期 ${late} 天` : ""].filter(Boolean).join(" ");
+}
+function testResultsText(it) {
+  return (it.perfRecords || []).map(r => isGeneralPerf(r) ? `${r.round || "其他"} ${r.result || ""}`.trim() : `拉力測試 ${r.title || ""}`.trim()).join("；");
+}
+function deliveryText(d) {
+  return d ? [`第${d.no}次 ${d.date || ""} ${d.result || ""}`.replace(/\s+/g, " ").trim(), d.content && `交付內容：${d.content}`, d.feedback && `客戶反饋：${d.feedback}`, d.requests && `要求修改：${d.requests}`].filter(Boolean).join("；") : "";
+}
+function changePartsSummary(p, m) { return activeChangeSteps(p, m).map(s => `${changeStepLabel(s)}：${changePartsText(m, s) || "未指定"}`).join("；"); }
+function changeLogRows(p) {
+  const log = p.changeLog || [];
+  const days = [...new Set(log.map(e => e.t.slice(0, 10)))].sort().reverse();
+  return days.flatMap(d => groupDayLog(log.filter(e => e.t.startsWith(d))).map(e => [d, e.t.slice(11), e.by, e.text]));
+}
 function exportProjectCSV(p) {
-  const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const counts = phaseCounts(p);
   const csvCols = groupColumns(p, p.items, Math.max(1, ...p.items.map(it => deliveryNo(parentOf(p, it)))));
-  const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", ...csvCols.map(s => s.name), "完成度", "目前總體階段", "步驟負責人", "詳細備註"];
-  const rows = p.items.map(it => { const i = itemInfo(p, it); return [it.model, rowLabel(p, it), `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, ...csvCols.map(s => rowHasStep(p, it, s) ? it.statuses[s.id] : ""), pct(itemProgress(p, it)), itemStageLabel(p, it), ownerSummary(p, it), it.note]; });
-  const csv = "﻿" + [head, ...rows].map(r => r.map(cell).join(",")).join("\r\n");
-  downloadFile(`${p.name}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
+  const head = ["型號", "部件", "送樣次數", "規格 / 對標產品", "配置需求", "樣品數量 (pcs)", "預計交期", "交期逾期天數", "預計完成", "目前狀態", ...csvCols.map(s => s.name),
+    "完成度", "目前總體階段", "下一步", "逾期步驟", "設計變更部位", "測試結果", "最新交付 / 客戶反饋", "步驟負責人", "詳細備註"];
+  const rows = p.items.map(it => {
+    const i = itemInfo(p, it), main = !isEscRow(it);
+    return [it.model, rowLabel(p, it), `第${deliveryNo(i)}次`, i.spec, i.config, i.qty, i.due, main ? itemDueOverdueDays(p, it) || "" : "",
+      main ? salesSchedule(p, i).finish : "", main ? salesStatus(p, i).text : "",
+      ...csvCols.map(s => csvStepCell(p, it, s)),
+      pct(itemProgress(p, it)), itemStageLabel(p, it), itemNextStep(p, it), itemOverdueSteps(p, it).map(r => `${r.s.name}（${r.days} 天）`).join("；"),
+      main ? changePartsSummary(p, i) : "", testResultsText(it), main ? deliveryText(deliveryOf(i, deliveryNo(i)) || [...(i.deliveries || [])].sort((a, b) => b.no - a.no)[0]) : "",
+      ownerSummary(p, it), it.note];
+  });
+  const out = [
+    ["專案", p.name], ["專案說明", p.description], ["專案基準日", p.baseDate], ["匯出日期", todayISO()],
+    ["樣品需求總量", `${projectQty(p)} pcs`, `${modelRows(p).length} 款`],
+    ["設計規劃階段", `${counts.design} 項`], ["樣品製作階段", `${counts.build} 項`], ["測試驗證階段", `${counts.test} 項`],
+    ["交付中 / 已完成", `${counts.deliver} / ${counts.done} 項`], ["全案平均完成度", pct(projectProgress(p))],
+    [], ["進度主表"], head, ...rows,
+  ];
+  const late = projectOverdueList(p);
+  if (late.length) out.push([], [`逾期項目（${late.length}）`], ["型號", "項目", "預計完成", "逾期天數", "負責人"], ...late.map(x => [x.name, x.what, x.end, x.days, x.owner || ""]));
+  const log = changeLogRows(p);
+  if (log.length) out.push([], ["每日異動"], ["日期", "時間", "修改人", "內容"], ...log);
+  downloadFile(`${p.name}_進度_${todayISO()}.csv`, csvText(out), "text/csv;charset=utf-8");
 }
 
-// 單一型號的 CSV：上面是型號資料，下面每個步驟（含子步驟）一列：狀態、負責人、開始、結束、逾期天數；最後是測試結果與數據；有 PCB 列一起匯出
+// 單一型號的 CSV：型號資料、產品參數、每個步驟（含子步驟）、設計變更部位、交付與客戶反饋、測試結果與數據；有 PCB 列一起匯出
 function exportItemCSV(p, it) {
   const m = parentOf(p, it), rows = [m, escRowOf(p, m)].filter(Boolean);
-  const cell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const phase = s => PHASES.find(x => x.key === s.phase)?.label || "";
   const days = (a, b) => a && b ? isoToDay(b) - isoToDay(a) + 1 : "";
+  const pr = m.params || {};
+  const sc = salesSchedule(p, m);
   const out = [
     ["專案", p.name], ["型號", m.model], ["規格 / 對標產品", m.spec], ["配置需求", m.config], ["樣品數量 (pcs)", m.qty], ["預計交期", m.due],
+    ["交期逾期天數", itemDueOverdueDays(p, m) || ""], ["預計完成", sc.finish], ["時程", sc.health ? sc.health.text : ""], ["目前狀態", salesStatus(p, m).text],
     ["目前送樣", `第${deliveryNo(m)}次`],
-    ...rows.map(r => [`${rowLabel(p, r)} 完成度`, `${pct(itemProgress(p, r))}（${itemStageLabel(p, r)}）`]),
+    ...rows.flatMap(r => [
+      [`${rowLabel(p, r)} 完成度`, `${pct(itemProgress(p, r))}（${itemStageLabel(p, r)}）`],
+      [`${rowLabel(p, r)} 下一步`, itemNextStep(p, r)],
+      [`${rowLabel(p, r)} 測試驗證次數`, deliveryNo(m) > 1 ? `第${deliveryNo(m)}次送樣 ${repeatCount(r, deliveryNo(m))} 輪；首次送樣測試 ${itemTestCount(p, r)} 次` : `${itemTestCount(p, r)} 次`],
+    ]),
     ["詳細備註", m.note], ["匯出日期", todayISO()],
-    [],
-    ["部件", "階段", "步驟", "子步驟", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數"],
   ];
+  if (MOTOR_PARAMS.some(f => pr[f.key]) || pr.other) out.push([], ["產品參數"], ...MOTOR_PARAMS.map(f => [f.label, pr[f.key] || ""]), ...(pr.other ? [["其他", pr.other]] : []));
+  out.push([], ["步驟"], ["部件", "階段", "步驟", "子步驟", "狀態", "負責人", "開始日期", "結束日期", "天數", "逾期天數", "設計變更部位"]);
   rows.forEach(r => rowSteps(p, r).filter(s => rowHasStep(p, r, s)).forEach(s => {
     const subs = stepSubs(r, s);
-    if (r.statuses[s.id] === "不適用" && !subs.length) return;
+    if (r.statuses[s.id] === "不適用" && !subs.length && !changePartsOf(m, s.id)) return;
     const { start, end } = stepSchedule(r, s.id), late = stepOverdueDays(r, s);
-    out.push([rowLabel(p, r), phase(s), s.name, "", r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || ""]);
+    out.push([rowLabel(p, r), phase(s), s.name, "", r.statuses[s.id] || "待處理", effectiveOwner(r, s.id), start, end, days(start, end), late || "", isChangeStep(p, s) ? changePartsText(m, s) : ""]);
     subs.forEach(sub => {
-      const id = subKey(s, sub), sc = stepSchedule(r, id), l = stepOverdueDays(r, { id });
-      out.push([rowLabel(p, r), phase(s), s.name, sub.name, r.statuses[id] || "待處理", effectiveOwner(r, id), sc.start, sc.end, days(sc.start, sc.end), l || ""]);
+      const id = subKey(s, sub), sc2 = stepSchedule(r, id), l = stepOverdueDays(r, { id });
+      out.push([rowLabel(p, r), phase(s), s.name, sub.name, r.statuses[id] || "待處理", effectiveOwner(r, id), sc2.start, sc2.end, days(sc2.start, sc2.end), l || "", ""]);
     });
   }));
+  const dl = [...(m.deliveries || [])].sort((a, b) => a.no - b.no);
+  if (dl.length) {
+    out.push([], ["交付與客戶反饋"], ["次數", "交付日期", "交付數量 (pcs)", "客戶反饋結果", "交付內容", "客戶反饋", "要求修改", "當時進度"]);
+    dl.forEach(d => out.push([`第${d.no}次`, d.date, d.qty, d.result, d.content, d.feedback, d.requests,
+      d.history ? `${rowLabel(p, m)}：${snapshotSummary(d.history.motor)}${d.history.esc ? `；PCB：${snapshotSummary(d.history.esc)}` : ""}` : ""]));
+  }
   // 測試結果：先列一張總表，再逐筆附上測試數據（合併的儲存格在 CSV 裡保持空白）
   const recs = rows.flatMap(r => (r.perfRecords || []).map(rec => ({ r, rec })));
   if (recs.length) {
@@ -1691,8 +1844,7 @@ function exportItemCSV(p, it) {
       out.push(isGeneralPerf(rec) ? rec.cols : PERF_COLS.map(c => `${c.label} (${c.unit})`), ...rec.rows);
     });
   }
-  const csv = "\ufeff" + out.map(r => r.map(cell).join(",")).join("\r\n");
-  downloadFile(`${p.name}_${m.model}_進度_${todayISO()}.csv`, csv, "text/csv;charset=utf-8");
+  downloadFile(`${p.name}_${m.model}_進度_${todayISO()}.csv`, csvText(out), "text/csv;charset=utf-8");
 }
 
 const ACTIONS = {
@@ -1838,6 +1990,15 @@ const ACTIONS = {
 };
 
 const CHANGES = {
+  "change-part": el => {
+    const p = currentProject(), m = parentOf(p, currentItem());
+    const s = rowSteps(p, m).find(x => x.id === el.dataset.step);
+    if (!s) return;
+    const cur = changePartsOf(m, s.id) || [];
+    const parts = CHANGE_PARTS.filter(x => x === el.dataset.part ? el.checked : cur.includes(x));
+    if (changePartsLoss(p, m, s, parts).length) el.checked = !el.checked;   // 先還原勾選，確認後才改
+    setChangeParts(p, m, s, parts);
+  },
   // 只存檔、不重畫整頁，才能用 Tab 鍵一路往下填
   owner: el => {
     const it = currentItem(), id = el.dataset.step;

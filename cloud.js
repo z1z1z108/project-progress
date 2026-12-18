@@ -1,7 +1,7 @@
 // ---- 網頁版：Google 登入、專案負責人、自動存到 Google Drive ----
 // 雲端檔案內容：{ exportedAt, access: { 專案id: [負責人的 Google 帳號] }, projects: [...] }
 // 誰看得到由 Drive 的共用名單決定；誰能改哪個專案由 access 決定，而且要有 Drive 的「編輯者」權限。
-// 只有檔案擁有者（系統管理員）能指定負責人、新增與刪除專案。
+// 只有檔案擁有者（系統管理員）能指定負責人、刪除專案；新增專案：管理員＋管理員指定的人（creators），建立的人就是新專案的負責人。
 // 每次存檔都先讀雲端最新版，只換掉自己改過的專案，其他負責人的修改不會被蓋掉。
 // 名單只存在雲端檔案，不寫在程式裡（程式碼是公開的）。
 const CLOUD_DRAFT_KEY = "project_mgmt_cloud_draft";   // 還沒存到雲端的修改；存成功就清掉
@@ -22,6 +22,9 @@ function projectManagers(id) { return (cloud && (cloud.accessDraft[id] || cloud.
 function managesProject(p) { return !!(cloud && p && cloud.canWrite && inEmails(projectManagers(p.id), cloud.email)); }
 function managesAny() { return !!cloud && db.projects.some(managesProject); }
 function isCloudOwner() { return !!cloud && cloud.owner; }
+// 可以新增專案的人（管理員以外，由管理員指定）
+function cloudCreators() { return (cloud && (cloud.creatorsDraft || cloud.creators)) || []; }
+function isCreator() { return !!cloud && (cloud.owner || (cloud.canWrite && inEmails(cloudCreators(), cloud.email))); }
 function cloudUser() {
   return cloud && { id: "google", name: cloud.name || cloud.email, role: cloud.owner ? "owner" : managesAny() ? "manager" : "reader" };
 }
@@ -29,7 +32,8 @@ function cloudUser() {
 function cloudActionAllowed(name) {
   if (!cloud) return name === "drive-cancel";
   if (SALES_ALLOWED.has(name) || name === "export-backup" || name === "export-csv") return true;
-  if (name === "new-project" || name === "cloud-managers") return cloud.owner;
+  if (name === "new-project") return isCreator();
+  if (name === "cloud-managers" || name === "cloud-creators") return cloud.owner;
   if (name === "delete-project") return cloud.owner && canEdit();
   if (name === "import-backup") return managesAny();
   return canEdit();
@@ -43,7 +47,7 @@ async function cloudContent(id) {
   return data;
 }
 async function cloudWrite(id, data) {
-  const body = JSON.stringify({ exportedAt: new Date().toISOString(), access: data.access, projects: data.projects }, null, 2);
+  const body = JSON.stringify({ exportedAt: new Date().toISOString(), access: data.access, creators: data.creators || [], projects: data.projects }, null, 2);
   return (await driveFetch(`${DRIVE_UPLOAD}/${encodeURIComponent(id)}?uploadType=media&fields=${DRIVE_FIELDS}&supportsAllDrives=true`,
     { method: "PATCH", headers: { "Content-Type": "application/json" }, body })).json();
 }
@@ -61,6 +65,8 @@ function cloudUse(c, data, meta) {
   cloudSetMeta(c, meta);
   c.access = data.access || {};
   c.accessDraft = {};
+  c.creators = data.creators || [];
+  c.creatorsDraft = null;
   c.conflicts = [];
   c.base = Object.fromEntries(data.projects.map(p => [p.id, { rev: p.rev || "", json: JSON.stringify(p) }]));
   db = { projects: data.projects, exportedAt: data.exportedAt || null };
@@ -163,11 +169,11 @@ function cloudLogout() {
 // ---- 修改與存檔 ----
 function projectChanged(p) {
   const b = cloud.base[p.id];
-  return b ? managesProject(p) && JSON.stringify(p) !== b.json : cloud.owner;
+  return b ? managesProject(p) && JSON.stringify(p) !== b.json : cloud.owner || (isCreator() && inEmails(cloud.accessDraft[p.id], cloud.email));
 }
 function cloudDeletedIds() { return cloud.owner ? Object.keys(cloud.base).filter(id => !db.projects.some(p => p.id === id)) : []; }
 function cloudHasChanges() {
-  return !!cloud && (db.projects.some(projectChanged) || cloudDeletedIds().length > 0 || Object.keys(cloud.accessDraft).length > 0);
+  return !!cloud && (db.projects.some(projectChanged) || cloudDeletedIds().length > 0 || Object.keys(cloud.accessDraft).length > 0 || cloud.creatorsDraft !== null);
 }
 // saveDB() 在網頁版會走到這裡
 function cloudChanged() {
@@ -182,7 +188,7 @@ function cloudSaveDraft() {
   try {
     if (!cloudHasChanges()) { localStorage.removeItem(CLOUD_DRAFT_KEY); return; }
     localStorage.setItem(CLOUD_DRAFT_KEY, JSON.stringify({
-      email: c.email, fileId: c.fileId, access: c.accessDraft,
+      email: c.email, fileId: c.fileId, access: c.accessDraft, creators: c.creatorsDraft,
       projects: db.projects.filter(projectChanged).map(p => ({ rev: c.base[p.id] ? c.base[p.id].rev : null, project: p })),
     }));
   } catch (e) { /* 存不了草稿：仍會存到雲端，關閉網頁前也會提醒 */ }
@@ -191,10 +197,11 @@ function cloudRestoreDraft(c) {
   let d = null;
   try { d = JSON.parse(localStorage.getItem(CLOUD_DRAFT_KEY)); } catch (e) { /* 沒有草稿 */ }
   if (!d || d.fileId !== c.fileId || emailKey(d.email) !== emailKey(c.email)) return;
-  if (c.owner) c.accessDraft = d.access || {};
+  if (c.owner) { c.accessDraft = d.access || {}; c.creatorsDraft = d.creators || null; }
+  else c.accessDraft = Object.fromEntries(Object.entries(d.access || {}).filter(([id]) => !c.base[id]));   // 自己新增、還沒存的專案
   (d.projects || []).forEach(({ rev, project }) => {
     const i = db.projects.findIndex(p => p.id === project.id);
-    if (i < 0) { if (rev === null && c.owner) db.projects.push(normalizeProject(project)); return; }
+    if (i < 0) { if (rev === null && (c.owner || inEmails(c.accessDraft[project.id], c.email))) db.projects.push(normalizeProject(project)); return; }
     if (!managesProject(project)) return;
     db.projects[i] = normalizeProject(project);
     c.base[project.id] = { rev: rev || "", json: "" };   // 版本和雲端不同時，存檔會發現並詢問
@@ -217,12 +224,17 @@ async function cloudSave(forceIds = []) {
     if (cloud !== c) return;
     if (meta.trashed) throw driveError("雲端的進度檔已經被刪除，請聯絡管理員。");
     if (!meta.capabilities?.canEdit) throw driveError("你在 Google Drive 的權限是「檢視者」，不能存檔，請管理員改成「編輯者」。");
-    const draft = c.owner ? { ...c.accessDraft } : {};
+    const creatorOk = c.owner || inEmails(data.creators, c.email);
+    // 管理員：負責人名單的修改；其他人：只有自己新增的專案（雲端還沒有）可以帶負責人名單
+    const draft = c.owner ? { ...c.accessDraft } : Object.fromEntries(Object.entries(c.accessDraft).filter(([id]) => creatorOk && !data.projects.some(x => x.id === id)));
     const access = { ...(data.access || {}), ...draft };
+    const creators = c.owner && c.creatorsDraft !== null ? c.creatorsDraft : null;
+    if (creators) data.creators = creators;
     const sent = [], conflicts = [], denied = [];
     db.projects.filter(projectChanged).forEach(p => {
       const b = c.base[p.id], i = data.projects.findIndex(x => x.id === p.id), remote = data.projects[i];
       if (b && (!remote || !inEmails(access[p.id], c.email))) { denied.push(p.name); return; }
+      if (!b && !remote && !c.owner && !creatorOk) { denied.push(p.name); return; }   // 已經不能新增專案
       if (remote && (!b || (remote.rev || "") !== b.rev) && !forceIds.includes(p.id)) { conflicts.push(p.id); return; }
       const copy = JSON.parse(JSON.stringify(p));
       copy.rev = uid("r");
@@ -236,11 +248,13 @@ async function cloudSave(forceIds = []) {
     });
     data.projects = data.projects.filter(x => !removed.includes(x.id));
     removed.forEach(id => delete access[id]);
-    if (sent.length || removed.length || Object.keys(draft).length) {
+    if (sent.length || removed.length || Object.keys(draft).length || creators) {
       const othersChanged = meta.modifiedTime !== c.modifiedTime;
-      const saved = await cloudWrite(c.fileId, { access, projects: data.projects });
+      const saved = await cloudWrite(c.fileId, { access, creators: data.creators, projects: data.projects });
       if (cloud !== c) return;
       c.access = access;
+      c.creators = data.creators || [];
+      if (creators && c.creatorsDraft === creators) c.creatorsDraft = null;
       Object.keys(draft).forEach(id => { if (c.accessDraft[id] === draft[id]) delete c.accessDraft[id]; });
       removed.forEach(id => delete c.base[id]);
       sent.forEach(s => {
@@ -403,7 +417,7 @@ function renderCloudManagers() {
   <div class="max-w-2xl space-y-4">
     <div class="bg-white rounded-xl shadow-sm p-5">
       <h3 class="font-semibold text-slate-800">👥 專案負責人</h3>
-      <p class="text-xs text-slate-500 mt-1">負責人可以修改自己的專案，其他人只能查看（包括你自己）。只有你能指定負責人、新增和刪除專案。</p>
+      <p class="text-xs text-slate-500 mt-1">負責人可以修改自己的專案，其他人只能查看（包括你自己）。只有你能指定負責人和刪除專案。</p>
       <div class="divide-y mt-3">
         ${db.projects.map(p => `
         <div class="flex items-start justify-between gap-3 py-3">
@@ -413,6 +427,16 @@ function renderCloudManagers() {
           </div>
           <button data-action="cloud-managers" data-id="${p.id}" class="shrink-0 border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">設定負責人</button>
         </div>`).join("") || `<p class="text-sm text-slate-400 py-3">還沒有專案</p>`}
+      </div>
+    </div>
+    <div class="bg-white rounded-xl shadow-sm p-5">
+      <div class="flex items-start justify-between gap-3">
+        <div class="min-w-0">
+          <h3 class="font-semibold text-slate-800">➕ 可以新增專案的人</h3>
+          <p class="text-xs text-slate-500 mt-1">除了你以外，這些人也可以新增專案；新增的人會自動成為那個專案的負責人。刪除專案、指定負責人仍然只有你可以。</p>
+          ${cloudCreators().map(m => `<div class="text-xs text-slate-600 mt-1">${esc(m)}　${note(m)}</div>`).join("") || `<div class="text-xs text-slate-400 mt-2">目前只有你可以新增專案</div>`}
+        </div>
+        <button data-action="cloud-creators" class="shrink-0 border rounded-lg px-3 py-1.5 text-sm hover:bg-slate-100">設定</button>
       </div>
     </div>
     <div class="bg-white rounded-xl shadow-sm p-5 text-sm text-slate-600 space-y-3">
@@ -446,6 +470,25 @@ function cloudManagersForm(p) {
     },
   });
 }
+function cloudEmailList(text) {
+  const list = text.split(/[\s,，、;；]+/).filter(Boolean);
+  const bad = list.find(x => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(x));
+  if (bad) return { error: `「${bad}」不是有效的 Google 帳號` };
+  return { list: list.filter((x, i) => list.findIndex(y => emailKey(y) === emailKey(x)) === i) };
+}
+function cloudCreatorsForm() {
+  openForm({
+    title: "可以新增專案的人",
+    fields: [{ key: "emails", label: "Google 帳號（多人用逗號分開；留空 = 只有你可以新增）。對方在 Google Drive 要是「編輯者」。", value: cloudCreators().join(", "), full: true, placeholder: "name@gmail.com" }],
+    onSave: v => {
+      const r = cloudEmailList(v.emails);
+      if (r.error) return r.error;
+      cloud.creatorsDraft = r.list;
+      cloudChanged();
+      render();
+    },
+  });
+}
 function renderCloudBackup() {
   return `
   <div class="bg-white rounded-xl shadow-sm p-5 max-w-2xl space-y-4">
@@ -464,6 +507,7 @@ const CLOUD_ACTIONS = {
   "cloud-keep-mine": () => appConfirm("用你的版本取代雲端版本？\n別的地方對這個專案的修改會被蓋掉。", () => cloudSave([...cloud.conflicts]), { danger: true, okLabel: "用我的版本" }),
   "cloud-discard": () => appConfirm("改用雲端版本？\n你還沒儲存的修改會消失，無法復原。", () => driveRun("載入中…", cloudDiscard), { danger: true, okLabel: "放棄我的修改" }),
   "cloud-managers": el => cloudManagersForm(db.projects.find(p => p.id === el.dataset.id)),
+  "cloud-creators": () => cloudCreatorsForm(),
 };
 ["cloud-refresh", "cloud-renew", "cloud-keep-mine", "cloud-discard", "drive-copy-link"].forEach(a => SALES_ALLOWED.add(a));
 document.addEventListener("click", e => {
