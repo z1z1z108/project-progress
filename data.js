@@ -41,7 +41,7 @@ const MODULE_STEPS = {
   "PCB": [["PCB外殼設計", "design"], ["PCB電路設計", "design"], ["PCB樣品製作", "build", DEFAULT_ESC_BUILD_SUBS], ["PCB韌體撰寫", "build"]],
   "機構設計": [["需求規格確認", "design"], ["概念設計", "design"], ["3D建模", "design"], ["結構分析（CAE）", "design"], ["打樣加工", "build"], ["機構組裝", "build"]],
 };
-const COMMON_STEPS = [["T0樣品測試", "test"], ["設計變更", "test"], ["T1樣品測試", "test"], ["樣品交付", "deliver"]];
+const COMMON_STEPS = [["T0樣品測試", "test"], ["T1設計變更", "test"], ["T1樣品測試", "test"], ["第一次樣品交付", "deliver"]];
 // 其他不分項目的範本
 const STEP_TEMPLATES = {
   production: {
@@ -83,14 +83,14 @@ function stepModule(s) { return s.esc ? "PCB" : (s.module || ""); }
 function tagCycleSteps(steps) {
   steps.forEach(s => {
     if (s.cycle !== undefined) return;
-    const change = s.name.match(/^設計變更\s*(\d*)$/);
+    const change = s.name.match(/^設計變更\s*(\d*)$/) || s.name.match(/^T(\d+)\s*設計變更$/);
     const test = s.name.match(/^T(\d+)\s*樣品測試$/);
     s.cycle = change ? { round: Number(change[1]) || 1, kind: "change" } : test ? { round: Number(test[1]), kind: "test" } : null;
   });
   return steps;
 }
 function cycleStepName(round, kind) {
-  return kind === "change" ? (round === 1 ? "設計變更" : `設計變更${round}`) : `T${round}樣品測試`;
+  return kind === "change" ? `T${round}設計變更` : `T${round}樣品測試`;
 }
 // ---- 馬達列 / ESC 列 ----
 // 「馬達 + ESC」的型號拆成兩列：馬達列（part = "motor"）與 ESC 列（part = "esc"，parentId 指向馬達列）。
@@ -141,6 +141,8 @@ function splitEscRows(p) {
 const DEFAULT_REPEAT_STEPS = [["設計變更", "design"], ["樣品測試", "test"]];
 function defaultRepeatSteps() { return DEFAULT_REPEAT_STEPS.map(([name, phase]) => ({ id: uid("rs"), name, phase, esc: false, cycle: null })); }
 function repeatStepId(k, j, tplId) { return `rp${k}.${j}.${tplId}`; }
+// 第 k 次送樣的「第k次樣品交付」（每次送樣一個，接在這次的輪次後面）
+function repeatDeliverId(k) { return `rp${k}.d`; }
 // 補齊資料：舊版的里程碑欄位移除、測試輪次標記補上、ESC 拆列、再次送樣範本（可重複執行）
 function normalizeProject(p) {
   delete p.milestones;
@@ -170,6 +172,11 @@ function normalizeProject(p) {
   // 上一版的「整套複製的再次送樣步驟」改成預設範本（設計變更、樣品測試）
   if (!Array.isArray(p.repeatSteps) || p.repeatSteps.some(s => s.copyOf)) p.repeatSteps = defaultRepeatSteps();
   p.repeatSteps.forEach(s => { s.cycle = null; s.esc = false; });
+  // 名稱改成：T1設計變更（舊名「設計變更」「設計變更2」）、第一次樣品交付（舊名「樣品交付」）
+  p.steps.forEach(s => {
+    if (s.cycle && s.cycle.kind === "change" && /^設計變更\s*\d*$/.test(s.name)) s.name = cycleStepName(s.cycle.round, "change");
+    if (s.phase === "deliver" && s.name === "樣品交付") s.name = "第一次樣品交付";
+  });
   splitEscRows(p);
   p.items.forEach(it => {
     const parent = it.part === "esc" ? p.items.find(x => x.id === it.parentId) : it;
@@ -183,6 +190,9 @@ function normalizeProject(p) {
         const id = repeatStepId(k, j, t.id);
         if (!it.statuses[id]) it.statuses[id] = "待處理";
       });
+      // 第 k 次樣品交付：已經記錄過第 k 次交付就是已完成
+      const dId = repeatDeliverId(k);
+      if (!it.statuses[dId]) it.statuses[dId] = (parent && (parent.deliveries || []).some(d => d.no === k)) ? "已完成" : "待處理";
     }
   });
   return p;
